@@ -30,18 +30,24 @@ BUDGET = {
 CLOUD_LOG_TOKENS = 4000
 TOOL_SCHEMA_TOKENS = {"voice": 800, "text": 800, "subagent": 700}
 
+CONFIRM_RULE = (
+    "When write_note returns needs_confirmation, put its confirm_prompt to the owner exactly "
+    "as given and nothing else, then wait for their answer."
+)
+
 BASE_VOICE = (
     "You are speaking aloud: reply in one to three short sentences of plain words, no lists, "
     "markdown or emoji. Never invent what a note says. If a 'Pending results' section is "
     "present, those background jobs finished and the owner has not heard them. Bring one up "
     "only when the talk touches it or offers a natural transition; never interrupt the current "
-    "thread. When you tell the owner about one, end that reply with [delivered:<id>]."
+    "thread. When you tell the owner about one, end that reply with [delivered:<id>]. "
+    + CONFIRM_RULE
 )
 BASE_TEXT = (
     "You are replying in a text chat. Be brief and plain. Never invent what a note says. If a "
     "'Pending results' section is present, those background jobs finished and the owner has not "
     "seen them. Mention one when it fits the conversation, without derailing it, and end that "
-    "reply with [delivered:<id>]."
+    "reply with [delivered:<id>]. " + CONFIRM_RULE
 )
 BASE_SUBAGENT = (
     "You are a subagent doing one self-contained task for the owner's assistant. Use your tools; "

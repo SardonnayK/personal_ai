@@ -614,6 +614,17 @@ def test_prompt_fields_and_sections(client: TestClient) -> None:
     assert "chief of staff, and the one assistant" not in msg
 
 
+@pytest.mark.parametrize(("instance", "head"), [("voice", "voice"), ("text", "chat")])
+def test_orchestrator_prompt_tells_the_model_to_read_confirm_prompt_verbatim(
+    client: TestClient, instance: str, head: str
+) -> None:
+    msg = prompt(client, instance=instance, head=head)["system_message"]
+    assert (
+        "When write_note returns needs_confirmation, put its confirm_prompt to the owner "
+        "exactly as given and nothing else, then wait for their answer."
+    ) in msg
+
+
 def test_text_instance_cloud_uses_the_full_body(client: TestClient) -> None:
     local = prompt(client, instance="text", model="local")["system_message"]
     cloud = prompt(client, instance="text", model="cloud")["system_message"]
