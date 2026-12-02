@@ -75,8 +75,8 @@ set_env_if_empty() {
   set_env "$key" "$val"
 }
 
-# validate_project_name <name>: returns 0 if valid. No spaces (the name is used in
-# Docker volume names). A leading '_' is reserved (_Patterns, _none) and never matches.
-validate_project_name() {
-  [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]]
+# validate_slug <name>: returns 0 if valid. Lowercase kebab only, 2-32 chars, no spaces.
+# Used for agent and project names; a leading '_' is reserved for system folders (project/_patterns).
+validate_slug() {
+  [[ "${1:-}" =~ ^[a-z][a-z0-9-]{1,31}$ ]]
 }

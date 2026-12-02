@@ -1,6 +1,6 @@
 .env
 
-# Vault scaffold / agent egress (generated or host-specific)
-config/private-mask/
+# Agent egress (generated or host-specific)
 config/egress-proxy/allow/hermes.txt
 config/egress-proxy/allow/dsh.txt
+__pycache__/
