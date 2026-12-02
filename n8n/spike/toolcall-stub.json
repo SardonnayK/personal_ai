@@ -1,0 +1,131 @@
+{
+  "id": "spikestub000001",
+  "name": "spike toolcall stub",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "tool",
+              "type": "string"
+            },
+            {
+              "name": "query",
+              "type": "string"
+            },
+            {
+              "name": "area",
+              "type": "string"
+            },
+            {
+              "name": "path",
+              "type": "string"
+            },
+            {
+              "name": "text",
+              "type": "string"
+            },
+            {
+              "name": "token",
+              "type": "string"
+            },
+            {
+              "name": "agent",
+              "type": "string"
+            },
+            {
+              "name": "task",
+              "type": "string"
+            },
+            {
+              "name": "folder",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "trigger",
+      "name": "Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const a = $input.first().json;\nconst slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);\nlet r;\nswitch (a.tool) {\n  case 'search_notes': { const s = slug(a.query); r = { results: [\n    { path: `personal/areas/${s}.md`, snippet: `Notes about ${a.query}.` },\n    { path: `personal/inbox/${s}-draft.md`, snippet: `Draft on ${a.query}.` } ] }; break; }\n  case 'read_note': r = { path: a.path, text: 'Stub note content. Key facts: policy number AB-4471, next review on Friday. Open risks: two.' }; break;\n  case 'write_note': r = String(a.path).endsWith('dentist.md')\n    ? { status: 'pending_confirmation', token: 'wr-4821', path: a.path } : { status: 'written', path: a.path }; break;\n  case 'confirm_write': r = { status: 'written', path: 'personal/inbox/dentist.md' }; break;\n  case 'log_today': r = { status: 'logged' }; break;\n  case 'delegate': r = { status: 'done', agent: a.agent, summary: 'SUMMARY: task completed (stub).' }; break;\n  case 'list_notes': r = { notes: ['personal/inbox/a.md', 'personal/inbox/b.md'] }; break;\n  default: r = { error: 'unknown tool' };\n}\nreturn [{ json: r }];"
+      },
+      "id": "stub",
+      "name": "Stub",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "spike-echo",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "echo-hook",
+      "name": "Echo hook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "spike-echo-hook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || {};\nconst s = String(b.query || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);\nreturn [{ json: { results: [{ path: `personal/areas/${s}.md`, snippet: `Notes about ${b.query}.` }] } }];"
+      },
+      "id": "echo",
+      "name": "Echo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Trigger": {
+      "main": [
+        [
+          {
+            "node": "Stub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Echo hook": {
+      "main": [
+        [
+          {
+            "node": "Echo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}

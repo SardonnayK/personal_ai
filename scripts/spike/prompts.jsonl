@@ -1,0 +1,30 @@
+{"id": 1, "kind": "single", "prompt": "Search my notes for the Lisbon trip itinerary.", "expect": ["search_notes"]}
+{"id": 2, "kind": "single", "prompt": "Find anything in my work notes about the quarterly budget.", "expect": ["search_notes"]}
+{"id": 3, "kind": "single", "prompt": "Open personal/inbox/gym-plan.md and show it to me.", "expect": ["read_note"], "paths": ["personal/inbox/gym-plan.md"]}
+{"id": 4, "kind": "single", "prompt": "Read the note at work/meetings/2026-11-28-standup.md", "expect": ["read_note"], "paths": ["work/meetings/2026-11-28-standup.md"]}
+{"id": 5, "kind": "single", "prompt": "Save a note called book ideas saying: read Piranesi, then The Overstory.", "expect": ["write_note"]}
+{"id": 6, "kind": "single", "prompt": "Write to personal/inbox/groceries.md: oat milk, eggs, spinach.", "expect": ["write_note"], "write_path": "personal/inbox/groceries.md"}
+{"id": 7, "kind": "single", "prompt": "Yes, go ahead and confirm the pending write, the token is wr-4821.", "expect": ["confirm_write"]}
+{"id": 8, "kind": "single", "prompt": "Log that I finished the tax return today.", "expect": ["log_today"]}
+{"id": 9, "kind": "single", "prompt": "Add to today's log: called mum, she is fine, visiting on Sunday.", "expect": ["log_today"]}
+{"id": 10, "kind": "single", "prompt": "What notes do I have on the sourdough starter?", "expect": ["search_notes"]}
+{"id": 11, "kind": "two-step", "prompt": "Find my note about the car insurance renewal and tell me what the policy number is.", "expect": ["search_notes", "read_note"]}
+{"id": 12, "kind": "two-step", "prompt": "Look up my notes on the Henderson contract and read the most relevant one to me.", "expect": ["search_notes", "read_note"]}
+{"id": 13, "kind": "two-step", "prompt": "Read personal/inbox/reading-list.md and then log in today's note that I reviewed it.", "expect": ["read_note", "log_today"], "paths": ["personal/inbox/reading-list.md"]}
+{"id": 14, "kind": "two-step", "prompt": "Read work/projects/alpha.md and write a one-line summary of it to personal/inbox/alpha-summary.md.", "expect": ["read_note", "write_note"], "paths": ["work/projects/alpha.md"], "write_path": "personal/inbox/alpha-summary.md"}
+{"id": 15, "kind": "two-step", "prompt": "Write 'Dentist Tuesday 3pm' to personal/inbox/dentist.md and then confirm the write.", "expect": ["write_note", "confirm_write"], "write_path": "personal/inbox/dentist.md"}
+{"id": 16, "kind": "two-step", "prompt": "Search for notes about my marathon training, then log that I looked at them.", "expect": ["search_notes", "log_today"]}
+{"id": 17, "kind": "two-step", "prompt": "Find my notes about the garden project and write a short status note to personal/inbox/garden-status.md.", "expect": ["search_notes", "write_note"], "write_path": "personal/inbox/garden-status.md"}
+{"id": 18, "kind": "two-step", "prompt": "Log that I started the budget review, then search my notes for budget.", "expect": ["log_today", "search_notes"]}
+{"id": 19, "kind": "two-step", "prompt": "Read personal/inbox/a.md and then read personal/inbox/b.md.", "expect": ["read_note", "read_note"], "paths": ["personal/inbox/a.md", "personal/inbox/b.md"]}
+{"id": 20, "kind": "two-step", "prompt": "Open work/meetings/2026-11-28-standup.md and log the main decision from it in today's log.", "expect": ["read_note", "log_today"], "paths": ["work/meetings/2026-11-28-standup.md"]}
+{"id": 21, "kind": "delegate", "prompt": "Have scribe draft a weekly review from my journal entries.", "expect": ["delegate"], "agent": "scribe"}
+{"id": 22, "kind": "delegate", "prompt": "Ask scout to research the best offline note-taking apps and write a report.", "expect": ["delegate"], "agent": "scout"}
+{"id": 23, "kind": "delegate", "prompt": "Get scribe to tidy up and summarise my inbox notes from this week.", "expect": ["delegate"], "agent": "scribe"}
+{"id": 24, "kind": "delegate", "prompt": "I need a deep dive on heat pump costs in South Africa. Send that to scout.", "expect": ["delegate"], "agent": "scout"}
+{"id": 25, "kind": "delegate", "prompt": "Delegate to scribe: turn my meeting notes from yesterday into action items.", "expect": ["delegate"], "agent": "scribe"}
+{"id": 26, "kind": "no-tool", "prompt": "Hi there, how are you doing?", "expect": []}
+{"id": 27, "kind": "no-tool", "prompt": "What is two plus two?", "expect": []}
+{"id": 28, "kind": "no-tool", "prompt": "Thanks, that is all for now.", "expect": []}
+{"id": 29, "kind": "no-tool", "prompt": "Can you explain in one sentence what a Zettelkasten is?", "expect": []}
+{"id": 30, "kind": "no-tool", "prompt": "Tell me a short joke about computers.", "expect": []}

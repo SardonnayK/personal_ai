@@ -1,0 +1,8 @@
+# WP0a spike override. Usage (see scripts/spike/toolcall.sh, which passes both files):
+#   docker compose -f docker-compose.yml -f docker-compose.spike.yml --profile automation up -d ollama n8n n8n-proxy
+# Adds only what the spike needs; docker-compose.yml is untouched (WP5 owns it).
+services:
+  n8n:
+    volumes:
+      # Harness + stub workflows, imported by toolcall.sh through the n8n CLI.
+      - ./n8n/spike:/spike:ro

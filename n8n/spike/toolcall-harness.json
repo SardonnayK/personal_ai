@@ -1,0 +1,841 @@
+{
+  "id": "spikeharness0001",
+  "name": "spike toolcall harness",
+  "nodes": [
+    {
+      "parameters": {
+        "description": "Search the vault notes by keyword or topic. Returns matching note paths with snippets.",
+        "workflowId": {
+          "__rl": true,
+          "value": "spikestub000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tool": "search_notes",
+            "query": "={{ $fromAI('query', 'search words or topic', 'string') }}",
+            "area": "={{ $fromAI('area', 'optional area: personal, work, health or projects; empty for all', 'string','') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "query",
+              "displayName": "query",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "area",
+              "displayName": "area",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "search_notes",
+      "name": "search_notes",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Read one note by its path. Output is capped at 4,000 characters.",
+        "workflowId": {
+          "__rl": true,
+          "value": "spikestub000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tool": "read_note",
+            "path": "={{ $fromAI('path', 'path of the note, for example personal/inbox/ideas.md', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "path",
+              "displayName": "path",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "read_note",
+      "name": "read_note",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1000,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Create a note, or append to an existing one. A bare name goes to personal/inbox/. May return a confirmation token.",
+        "workflowId": {
+          "__rl": true,
+          "value": "spikestub000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tool": "write_note",
+            "path": "={{ $fromAI('path', 'note path or bare note name', 'string') }}",
+            "text": "={{ $fromAI('text', 'the text to write', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "path",
+              "displayName": "path",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "write_note",
+      "name": "write_note",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Confirm a pending write using the token that write_note returned.",
+        "workflowId": {
+          "__rl": true,
+          "value": "spikestub000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tool": "confirm_write",
+            "token": "={{ $fromAI('token', 'the exact confirmation token', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "token",
+              "displayName": "token",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "confirm_write",
+      "name": "confirm_write",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1400,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Append one line to today's daily note.",
+        "workflowId": {
+          "__rl": true,
+          "value": "spikestub000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tool": "log_today",
+            "text": "={{ $fromAI('text', 'one line to log', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "log_today",
+      "name": "log_today",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1600,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Hand a complete, self-contained task to a subagent from the roster. Returns its summary.",
+        "workflowId": {
+          "__rl": true,
+          "value": "spikestub000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tool": "delegate",
+            "agent": "={{ $fromAI('agent', 'subagent name from your roster', 'string') }}",
+            "task": "={{ $fromAI('task', 'complete self-contained task', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "agent",
+              "displayName": "agent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "delegate",
+      "name": "delegate",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1800,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "description": "List the notes in a folder.",
+        "workflowId": {
+          "__rl": true,
+          "value": "spikestub000001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tool": "list_notes",
+            "folder": "={{ $fromAI('folder', 'folder to list; empty for the vault root', 'string','') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "folder",
+              "displayName": "folder",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "list_notes",
+      "name": "list_notes",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "spike-orchestrator",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-orchestrator",
+      "name": "Webhook orchestrator",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "spike-orchestrator-hook"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.body.prompt }}",
+        "options": {
+          "systemMessage": "={{ $json.body.system }}",
+          "maxIterations": 5,
+          "returnIntermediateSteps": true
+        }
+      },
+      "id": "agent-orchestrator",
+      "name": "Agent orchestrator",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": "={{ $('Webhook orchestrator').first().json.body.model }}",
+        "options": {
+          "temperature": 0,
+          "numCtx": 8192,
+          "keepAlive": "30m",
+          "think": false
+        }
+      },
+      "id": "ollama-orchestrator",
+      "name": "Ollama orchestrator",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        300,
+        300
+      ],
+      "credentials": {
+        "ollamaApi": {
+          "id": "spikeollama0001",
+          "name": "Spike Ollama"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nreturn [{ json: {\n  output: j.output || '',\n  steps: (j.intermediateSteps || []).map(s => ({ tool: s.action.tool, args: s.action.toolInput, obs: String(s.observation).slice(0, 300) })),\n} }];"
+      },
+      "id": "shape-orchestrator",
+      "name": "Shape orchestrator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "spike-reader",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-reader",
+      "name": "Webhook reader",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1000
+      ],
+      "webhookId": "spike-reader-hook"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.body.prompt }}",
+        "options": {
+          "systemMessage": "={{ $json.body.system }}",
+          "maxIterations": 5,
+          "returnIntermediateSteps": true
+        }
+      },
+      "id": "agent-reader",
+      "name": "Agent reader",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        300,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "model": "={{ $('Webhook reader').first().json.body.model }}",
+        "options": {
+          "temperature": 0,
+          "numCtx": 8192,
+          "keepAlive": "30m",
+          "think": false
+        }
+      },
+      "id": "ollama-reader",
+      "name": "Ollama reader",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        300,
+        1300
+      ],
+      "credentials": {
+        "ollamaApi": {
+          "id": "spikeollama0001",
+          "name": "Spike Ollama"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nreturn [{ json: {\n  output: j.output || '',\n  steps: (j.intermediateSteps || []).map(s => ({ tool: s.action.tool, args: s.action.toolInput, obs: String(s.observation).slice(0, 300) })),\n} }];"
+      },
+      "id": "shape-reader",
+      "name": "Shape reader",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Search the vault notes by keyword or topic. Returns matching note paths with snippets.",
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/spike-echo",
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $fromAI('query', 'search words or topic', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http_search",
+      "name": "http_search",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "spike-u12",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-u12",
+      "name": "Webhook u12",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1500
+      ],
+      "webhookId": "spike-u12-hook"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.body.prompt }}",
+        "options": {
+          "systemMessage": "={{ $json.body.system }}",
+          "maxIterations": 5,
+          "returnIntermediateSteps": true
+        }
+      },
+      "id": "agent-u12",
+      "name": "Agent u12",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        300,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "model": "={{ $('Webhook u12').first().json.body.model }}",
+        "options": {
+          "temperature": 0,
+          "numCtx": 8192,
+          "keepAlive": "30m",
+          "think": false
+        }
+      },
+      "id": "ollama-u12",
+      "name": "Ollama u12",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        300,
+        1800
+      ],
+      "credentials": {
+        "ollamaApi": {
+          "id": "spikeollama0001",
+          "name": "Spike Ollama"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nreturn [{ json: {\n  output: j.output || '',\n  steps: (j.intermediateSteps || []).map(s => ({ tool: s.action.tool, args: s.action.toolInput, obs: String(s.observation).slice(0, 300) })),\n} }];"
+      },
+      "id": "shape-u12",
+      "name": "Shape u12",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        1500
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Shape orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama orchestrator": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "search_notes": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          },
+          {
+            "node": "Agent reader",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "read_note": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          },
+          {
+            "node": "Agent reader",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "write_note": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "confirm_write": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "log_today": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "delegate": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook reader": {
+      "main": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent reader": {
+      "main": [
+        [
+          {
+            "node": "Shape reader",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama reader": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "list_notes": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook u12": {
+      "main": [
+        [
+          {
+            "node": "Agent u12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent u12": {
+      "main": [
+        [
+          {
+            "node": "Shape u12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama u12": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent u12",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "http_search": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent u12",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}
