@@ -13,9 +13,12 @@ REPO = Path(__file__).resolve().parents[3]
 SEEDS = REPO / "config" / "agents-seed"
 TZ = ZoneInfo("Europe/Berlin")
 
-N8N = {"Authorization": "Bearer t-n8n"}
-VOICE = {"Authorization": "Bearer t-voice"}
-CONSOLIDATE = {"Authorization": "Bearer t-cons"}
+T_N8N = "n8n-" + "a" * 40
+T_VOICE = "voice-" + "b" * 40
+T_CONS = "cons-" + "c" * 40
+N8N = {"Authorization": "Bearer " + T_N8N}
+VOICE = {"Authorization": "Bearer " + T_VOICE}
+CONSOLIDATE = {"Authorization": "Bearer " + T_CONS}
 
 
 class Clock:
@@ -75,9 +78,9 @@ def settings(vault_root: Path, tmp_path: Path) -> Settings:
         vault_path=vault_root,
         data_dir=tmp_path / "data",
         tz="Europe/Berlin",
-        token_n8n="t-n8n",
-        token_voice="t-voice",
-        token_consolidate="t-cons",
+        token_n8n=T_N8N,
+        token_voice=T_VOICE,
+        token_consolidate=T_CONS,
     )
 
 

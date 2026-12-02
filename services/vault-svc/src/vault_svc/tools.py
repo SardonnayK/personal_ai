@@ -10,13 +10,16 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 import threading
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from .agents import Agent, Snapshot, split_frontmatter
+from .audit import AuditLog
 from .policy import (
     MAX_GRANT_PATHS,
     MAX_READ_CHARS,
@@ -27,6 +30,7 @@ from .policy import (
     Vault,
     VaultError,
     ZonePolicy,
+    check_job,
     check_text,
     is_named,
 )
@@ -42,6 +46,7 @@ PROFILE_TOOLS: dict[str, set[str]] = {
 MEMORY_MAX_CHARS = 2200
 USER_MAX_CHARS = 1400
 CONFIRM_MAX_TURNS = 3
+CONFIRM_TTL = timedelta(minutes=10)
 _AFFIRM = re.compile(
     r"^\W*(?:ok(?:ay)?[\s,]+)?(yes|yeah|yep|sure|do it|go ahead|confirm|please do)\b", re.IGNORECASE
 )
@@ -70,6 +75,7 @@ class _Confirmation:
     text: str
     mode: str
     seq: int
+    issued: datetime
 
 
 def kebab(name: str) -> str:
@@ -86,6 +92,16 @@ def source_of(ctx: CallCtx) -> str:
     return _SESSION_SOURCE.get(session.split(":", 1)[0], "n8n-webhook")
 
 
+def _agent_lines(text: str) -> frozenset[str]:
+    """Normalised ``agent:`` lines of the frontmatter block (empty without frontmatter)."""
+    if not text.startswith("---"):
+        return frozenset()
+    end = text.find("\n---", 3)
+    block = text[3:] if end < 0 else text[3:end]
+    found = re.findall(r"^[ \t]*[\"']?agent[\"']?[ \t]*:.*$", block, re.IGNORECASE | re.MULTILINE)
+    return frozenset(re.sub(r"\s+", " ", ln).strip() for ln in found)
+
+
 def is_affirmative(text: str) -> bool:
     return bool(_AFFIRM.search(text)) and not _NEGATE.search(text)
 
@@ -100,6 +116,8 @@ class Tools:
         search: SearchService,
         snapshot: Callable[[], Snapshot],
         clock: Callable[[], datetime],
+        audit: AuditLog,
+        data_dir: Path,
     ) -> None:
         self.vault = vault
         self.policy = policy
@@ -108,6 +126,8 @@ class Tools:
         self.search = search
         self._snapshot = snapshot
         self._clock = clock
+        self.audit = audit
+        self.data_dir = data_dir
         self._lock = threading.RLock()
         self._confirms: dict[str, _Confirmation] = {}
 
@@ -165,11 +185,20 @@ class Tools:
             rel = f"personal/inbox/{kebab(rel.removesuffix('.md')) or 'note'}.md"
         with self._lock:
             decision = self.policy.decide(
-                ctx.actor, rel, mode, grant=self.grants.get(ctx.grant_id), job=ctx.job
+                ctx.actor,
+                rel,
+                mode,
+                grant=self.grants.get(ctx.grant_id),
+                job=ctx.job,
+                session=ctx.session,
             )
             if decision.action == "confirm":
                 if not ctx.session:
                     raise VaultError("invalid_request", "X-Session is required for confirmations.")
+                self.purge_confirms()
+                for old, c in list(self._confirms.items()):  # a new token retires the older ones
+                    if c.session == ctx.session and c.agent == ctx.actor.name:
+                        del self._confirms[old]
                 token = secrets.token_urlsafe(9)
                 self._confirms[token] = _Confirmation(
                     ctx.actor.name,
@@ -178,12 +207,18 @@ class Tools:
                     text,
                     mode,
                     self.turns.last_seq(ctx.session),
+                    self._clock(),
                 )
+                snippet = one_line(text)
+                if len(snippet) > 80:
+                    snippet = snippet[:80] + "…"
+                verb = "Replace" if mode == "replace" else "Append"
                 return {
                     "status": "needs_confirmation",
                     "path": decision.path,
                     "token": token,
                     "expires_in_turns": CONFIRM_MAX_TURNS,
+                    "confirm_prompt": f"{verb} {len(text)} chars to {decision.path}: {snippet}?",
                 }
             return self._apply(ctx, decision, text)
 
@@ -194,31 +229,94 @@ class Tools:
             if conf is None or conf.session != (ctx.session or "") or conf.agent != ctx.actor.name:
                 raise VaultError("not_found", "Unknown confirmation token.")
             since = self.turns.user_turns_since(conf.session, conf.seq)
-            if len(since) > CONFIRM_MAX_TURNS:
+            if conf.issued + CONFIRM_TTL <= self._clock() or len(since) > CONFIRM_MAX_TURNS:
                 del self._confirms[token]
                 raise VaultError("confirmation_invalid", "The confirmation expired.")
             if not since:
                 raise VaultError(
                     "confirmation_invalid", "Ask the owner and wait for a yes in a new turn."
                 )
-            if not is_affirmative(since[-1].text):
-                raise VaultError("confirmation_invalid", "The owner's last turn is not a yes.")
+            if not is_affirmative(since[0].text):  # only the first answer counts
+                del self._confirms[token]
+                raise VaultError(
+                    "confirmation_invalid",
+                    "The owner's first answer was not a yes; ask again with a new write_note.",
+                )
             decision = self.policy.decide(
-                ctx.actor, conf.path, conf.mode, confirmed=True, job=ctx.job
+                ctx.actor,
+                conf.path,
+                conf.mode,
+                confirmed=True,
+                job=ctx.job,
+                session=ctx.session,
             )
             result = self._apply(ctx, decision, conf.text)
             del self._confirms[token]
             return result
 
+    def purge_confirms(self) -> int:
+        """Drop expired confirmation tokens; returns how many."""
+        now = self._clock()
+        with self._lock:
+            dead = [k for k, c in self._confirms.items() if c.issued + CONFIRM_TTL <= now]
+            for k in dead:
+                del self._confirms[k]
+        return len(dead)
+
     def _apply(self, ctx: CallCtx, decision: Decision, text: str) -> dict[str, object]:
+        if decision.via.startswith("grant:"):
+            self._guard_agent_frontmatter(decision, text)
         if decision.action == "create":
-            path = self.vault.create(
-                decision.path, self._with_frontmatter(ctx, decision.path, text)
+            body = self._with_frontmatter(ctx, decision.path, text)
+            path = self.vault.create(decision.path, body)
+            result: dict[str, object] = {"status": "created", "path": path}
+        elif decision.action == "replace":
+            self._backup(decision.path)
+            result = {"status": "replaced", "path": self.vault.replace(decision.path, text)}
+            body = text
+        else:
+            result = {"status": "appended", "path": self.vault.append(decision.path, text)}
+            body = text
+        self.audit.record(
+            agent=ctx.actor.name,
+            job=ctx.job,
+            session=ctx.session,
+            path=decision.path,
+            mode=decision.action,
+            size=len(body.encode()),
+            decision=decision.via,
+        )
+        return result
+
+    def _guard_agent_frontmatter(self, decision: Decision, text: str) -> None:
+        """A grant edits content; it must not hand the agent lasting rights via ``agent:``."""
+        old = self.vault.read_if_exists(decision.path)
+        new = text
+        if decision.action == "append":
+            new = old + ("" if not old or old.endswith("\n") else "\n") + text
+        if _agent_lines(new) - _agent_lines(old):
+            raise VaultError(
+                "write_forbidden", "A granted edit may not add or change 'agent:' frontmatter."
             )
-            return {"status": "created", "path": path}
-        if decision.action == "replace":
-            return {"status": "replaced", "path": self.vault.replace(decision.path, text)}
-        return {"status": "appended", "path": self.vault.append(decision.path, text)}
+
+    def _backup(self, rel: str) -> None:
+        """Copy the note to ``<data>/backups/<ts>-<path-slug>.md`` before it is replaced."""
+        src = self.vault.abspath(rel)
+        if not src.is_file():
+            return
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", rel.removesuffix(".md")).strip("-")
+        stem = f"{self._clock():%Y%m%dT%H%M%S}-{slug}"
+        dest_dir = self.data_dir / "backups"
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest, n = dest_dir / f"{stem}.md", 2
+            while dest.exists():
+                dest, n = dest_dir / f"{stem}-{n}.md", n + 1
+            shutil.copyfile(src, dest)
+        except OSError as exc:
+            raise VaultError(
+                "internal", "Could not back up the note; nothing was written."
+            ) from exc
 
     def _with_frontmatter(self, ctx: CallCtx, path: str, text: str) -> str:
         parts = split_frontmatter(text)
@@ -255,7 +353,31 @@ class Tools:
                     f"---\ndate: {now:%Y-%m-%d}\ntype: daily\n---\n# {now:%Y-%m-%d}\n\n## log\n\n"
                 )
                 self.vault.create(rel, head)
-            return {"path": self.vault.append(rel, line)}
+            path = self.vault.append(rel, line)
+            self._audit_own(ctx, path, "append", line)
+            return {"path": path}
+
+    def _audit_own(self, ctx: CallCtx, path: str, mode: str, text: str) -> None:
+        self.audit.record(
+            agent=ctx.actor.name,
+            job=ctx.job,
+            session=ctx.session,
+            path=path,
+            mode=mode,
+            size=len(text.encode()),
+            decision="own",
+        )
+
+    def _audit_system(self, agent: str, path: str, mode: str, text: str, job: str | None) -> None:
+        self.audit.record(
+            agent=agent,
+            job=job,
+            session=None,
+            path=path,
+            mode=mode,
+            size=len(text.encode()),
+            decision="system",
+        )
 
     # -- system operations ---------------------------------------------------------------
 
@@ -263,6 +385,9 @@ class Tools:
         self, name: str, text: str, job: str | None = None, path: str | None = None
     ) -> dict[str, object]:
         agent = self._agent(name)
+        check_job(job)
+        if path:
+            path = self.vault.normalize(path)
         now = self._clock()
         line = f"- {now:%H:%M} · {one_line(text)}"
         if path:
@@ -271,7 +396,9 @@ class Tools:
             line += f" (job {job})"
         with self._lock:
             rel = f"machine/agents/{agent.name}/journal/{now:%Y-%m-%d}.md"
-            return {"path": self.vault.append_or_create(rel, line)}
+            written = self.vault.append_or_create(rel, line)
+            self._audit_system(agent.name, written, "append", line, job)
+            return {"path": written}
 
     def write_report(
         self,
@@ -283,6 +410,7 @@ class Tools:
         agent_version: int | None = None,
     ) -> dict[str, object]:
         ag = self._agent(agent)
+        check_job(job)
         check_text(text)
         now = self._clock()
         slug = kebab(title)[:40].strip("-") or "report"
@@ -301,7 +429,10 @@ class Tools:
             rel, n = f"{base}.md", 2
             while self.vault.is_file(rel):
                 rel, n = f"{base}-{n}.md", n + 1
-            return {"path": self.vault.create(rel, "\n".join(fm) + "\n" + text)}
+            body = "\n".join(fm) + "\n" + text
+            written = self.vault.create(rel, body)
+            self._audit_system(ag.name, written, "create", body, job)
+            return {"path": written}
 
     def create_grant(
         self, agent: str, job_id: str, session_id: str, turn_id: str, paths: list[str]
@@ -318,16 +449,22 @@ class Tools:
             )
         bad: list[str] = []
         clean: list[str] = []
+        counts: dict[str, int] = {}
+        for note in self.vault.iter_notes("personal"):
+            counts[note.name.casefold()] = counts.get(note.name.casefold(), 0) + 1
         for p in paths:
             try:
-                norm = self.vault.normalize(p)
+                norm = self.vault.rel_of(self.vault.abspath(p))
+                self.vault.normalize(norm)
             except VaultError:
                 bad.append(p)
                 continue
+            name = norm.rsplit("/", 1)[-1]
+            bare_ok = counts.get(name.casefold(), 0) == 1 and len(name.removesuffix(".md")) >= 4
             if (
                 norm.startswith("personal/")
                 and self.vault.is_file(norm)
-                and is_named(norm, turn.text)
+                and is_named(norm, turn.text, bare_ok=bare_ok)
             ):
                 clean.append(norm)
             else:
@@ -353,6 +490,7 @@ class Tools:
             if old:
                 self.vault.replace(f"{base}/memory.prev.md", old)
             path = self.vault.replace(f"{base}/memory.md", text)
+            self._audit_system(agent.name, path, "replace", text, None)
             self.vault.append_or_create(
                 f"{base}/journal/{now:%Y-%m-%d}.md",
                 f"- {now:%H:%M} · consolidated through {through}",
@@ -365,7 +503,9 @@ class Tools:
                 "invalid_request", f"user.md is limited to {USER_MAX_CHARS} characters."
             )
         with self._lock:
-            return {"path": self.vault.replace("machine/shared/user.md", text), "chars": len(text)}
+            path = self.vault.replace("machine/shared/user.md", text)
+            self._audit_system("consolidate", path, "replace", text, None)
+            return {"path": path, "chars": len(text)}
 
     def consolidation_input(self, name: str) -> dict[str, object]:
         agent = self._agent(name)

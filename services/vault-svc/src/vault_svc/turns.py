@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .agents import est_tokens
-from .policy import Vault, VaultError
+from .audit import AuditLog
+from .policy import Vault, VaultError, check_job
 
 LOG_LINE_MAX = 1000
 _MAX_INDEX = 1000
@@ -37,9 +38,12 @@ class TurnRecord:
 
 
 class TurnLog:
-    def __init__(self, vault: Vault, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self, vault: Vault, clock: Callable[[], datetime], audit: AuditLog | None = None
+    ) -> None:
         self.vault = vault
         self._clock = clock
+        self._audit = audit
         self._seq = 0
         self._by_id: OrderedDict[str, TurnRecord] = OrderedDict()
         self._user: dict[str, list[TurnRecord]] = {}
@@ -56,6 +60,11 @@ class TurnLog:
         path: str | None = None,
     ) -> str:
         now = self._clock()
+        check_job(job)
+        if path:
+            path = self.vault.normalize(path)
+        if turn_id is not None and turn_id in self._by_id:
+            raise VaultError("conflict", f"Duplicate turn_id '{turn_id}'.")
         body = one_line(text)
         if role == "job":
             body = (
@@ -64,7 +73,17 @@ class TurnLog:
         else:
             body = f"{role}: {body}"
         line = f"- {now:%H:%M:%S} · {head} · {body}"
-        self.vault.append_or_create(f"machine/agents/{owner}/log/{now:%Y-%m-%d}.md", line)
+        log_rel = self.vault.append_or_create(f"machine/agents/{owner}/log/{now:%Y-%m-%d}.md", line)
+        if self._audit:
+            self._audit.record(
+                agent=owner,
+                job=job,
+                session=session,
+                path=log_rel,
+                mode="append",
+                size=len(line.encode()),
+                decision="system",
+            )
         self._seq += 1
         tid = turn_id or str(uuid.uuid4())
         rec = TurnRecord(tid, session, role, text, self._seq)

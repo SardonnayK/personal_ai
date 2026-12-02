@@ -33,6 +33,11 @@ def _serve() -> int:
     if not (settings.token_n8n or settings.token_voice or settings.token_consolidate):
         print("ERROR: set at least one of VAULT_SVC_TOKEN_N8N, _VOICE, _CONSOLIDATE")
         return 2
+    try:
+        settings.validate()
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
     if not settings.vault_path.is_dir():
         print(f"ERROR: VAULT_PATH '{settings.vault_path}' is not a directory")
         return 2

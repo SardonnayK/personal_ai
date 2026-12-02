@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -24,6 +25,32 @@ MAX_WRITE_CHARS = 20_000
 MAX_LIST_ENTRIES = 50
 GRANT_TTL = timedelta(minutes=30)
 MAX_GRANT_PATHS = 5
+BARE_NAME_MIN = 4
+JOB_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_BAD_CHARS = frozenset(':<>"|?*')
+_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{d}{n}" for d in ("COM", "LPT") for n in "123456789\u00b9\u00b2\u00b3"}
+)
+
+
+def check_job(job: str | None) -> str | None:
+    """A job id fit for log, journal and report lines, or ``invalid_request``."""
+    if job is not None and not JOB_ID.fullmatch(job):
+        raise VaultError("invalid_request", "job must match ^[A-Za-z0-9._-]{1,64}$.")
+    return job
+
+
+def _check_component(part: str) -> None:
+    if "~" in part or part.startswith("."):
+        raise VaultError("invalid_request", "Hidden, '~' and escaped components are refused.")
+    if any(c in _BAD_CHARS or unicodedata.category(c) in ("Cc", "Cf") for c in part):
+        raise VaultError("invalid_request", "Reserved or control characters in a path component.")
+    if part.endswith((".", " ")):
+        raise VaultError("invalid_request", "A component may not end with a dot or space.")
+    if part.split(".", 1)[0].rstrip().upper() in _RESERVED:
+        raise VaultError("invalid_request", "Reserved device names are refused.")
+
 
 _STATUS = {
     "agent_not_found": 404,
@@ -38,6 +65,7 @@ _STATUS = {
     "not_found": 404,
     "invalid_request": 422,
     "confirmation_invalid": 409,
+    "conflict": 409,
     "internal": 500,
 }
 
@@ -62,6 +90,7 @@ class VaultError(Exception):
 class Vault:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
+        self._listdir = os.listdir
 
     # -- confinement ---------------------------------------------------------------------
 
@@ -69,7 +98,7 @@ class Vault:
         """Return a clean vault-relative POSIX path, or raise ``invalid_request``."""
         if not isinstance(rel, str) or not rel.strip() or "\x00" in rel:
             raise VaultError("invalid_request", "Path is empty or invalid.")
-        rel = rel.strip()
+        rel = unicodedata.normalize("NFC", rel.strip())
         if PurePosixPath(rel).is_absolute() or PureWindowsPath(rel).is_absolute():
             raise VaultError("invalid_request", "Absolute paths are not allowed.")
         parts = [p for p in re.split(r"[\\/]+", rel) if p not in ("", ".")]
@@ -77,8 +106,8 @@ class Vault:
             raise VaultError("invalid_request", "Path is empty or invalid.")
         if ".." in parts:
             raise VaultError("invalid_request", "'..' is not allowed in paths.")
-        if any(p.startswith(("~", ".")) or re.search(r"~[01]", p) for p in parts):
-            raise VaultError("invalid_request", "Hidden, '~' and escaped components are refused.")
+        for p in parts:
+            _check_component(p)
         if parts[0] not in ZONES:
             raise VaultError(
                 "invalid_request", f"Paths must start with one of: {', '.join(ZONES)}."
@@ -89,10 +118,22 @@ class Vault:
 
     def abspath(self, rel: str, *, markdown: bool = True) -> Path:
         clean = self.normalize(rel, markdown=markdown)
+        self._require_verbatim(clean)
         resolved = (self.root / clean).resolve()
         if not resolved.is_relative_to(self.root):
             raise VaultError("invalid_request", "Path escapes the vault.")
         return resolved
+
+    def _require_verbatim(self, clean: str) -> None:
+        """Existing components must be listed verbatim (refuses case, 8.3 and other aliases)."""
+        cur = self.root
+        for part in clean.split("/"):
+            nxt = cur / part
+            if not os.path.lexists(nxt):
+                return
+            if part not in self._listdir(cur):
+                raise VaultError("invalid_request", "Path does not match the stored name exactly.")
+            cur = nxt
 
     def _rel(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -247,8 +288,17 @@ class GrantStore:
             paths=tuple(paths),
             expires_at=self._clock() + GRANT_TTL,
         )
+        self.purge()
         self._grants[grant.grant_id] = grant
         return grant
+
+    def purge(self) -> int:
+        """Drop expired grants; returns how many."""
+        now = self._clock()
+        dead = [k for k, g in list(self._grants.items()) if g.expires_at <= now]
+        for k in dead:
+            self._grants.pop(k, None)
+        return len(dead)
 
     def revoke(self, grant_id: str) -> None:
         self._grants.pop(grant_id, None)
@@ -263,19 +313,33 @@ class GrantStore:
         return grant
 
 
-def is_named(path: str, turn_text: str) -> bool:
-    """True when the user turn names the note: full path, path without .md, or basename."""
+def _loose(name: str) -> str:
+    """A regex for ``name`` where '-', '_' and space are interchangeable."""
+    return r"[-_ ]+".join(re.escape(p) for p in re.split(r"[-_ ]+", name.casefold()) if p)
+
+
+def is_named(path: str, turn_text: str, *, bare_ok: bool = False) -> bool:
+    """True when the user turn names the note.
+
+    Always accepted: the full path (with or without .md), folder plus basename, or a
+    ``[[link]]`` to the basename or path. The bare basename counts only with ``bare_ok``
+    (unique across personal/** and at least BARE_NAME_MIN characters; the caller decides).
+    '-', '_' and space are equivalent.
+    """
     text = turn_text.casefold()
-    base = PurePosixPath(path).name.casefold()
-    for cand in {
-        path.casefold(),
-        path.casefold().removesuffix(".md"),
-        base,
-        base.removesuffix(".md"),
-    }:
-        if cand and re.search(rf"(?<![\w-]){re.escape(cand)}(?![\w-])", text):
+    low = path.casefold().removesuffix(".md")
+    parts = low.split("/")
+    base = parts[-1]
+    cands = {low, "/".join(parts[-2:])}
+    if bare_ok:
+        cands.add(base)
+    for cand in cands:
+        if cand and re.search(rf"(?<![\w/-]){_loose(cand)}(?:\.md)?(?![\w-])", text):
             return True
-    return False
+    return any(
+        re.search(rf"\[\[\s*(?:{_loose(c)})(?:\.md)?\s*(?:[|#][^\]]*)?\]\]", text)
+        for c in (low, base)
+    )
 
 
 # -- zone policy -------------------------------------------------------------------------
@@ -292,6 +356,7 @@ class Actor:
 class Decision:
     action: Literal["create", "append", "replace", "confirm"]
     path: str
+    via: str = "own"  # audit label: "own", "confirm" or "grant:<id>"
 
 
 _AGENT_FILES = {"agent.md", "memory.md", "memory.prev.md"}
@@ -311,6 +376,7 @@ class ZonePolicy:
         *,
         grant: Grant | None = None,
         job: str | None = None,
+        session: str | None = None,
         confirmed: bool = False,
     ) -> Decision:
         """Decide what ``write_note`` may do, or raise ``VaultError``."""
@@ -318,7 +384,8 @@ class ZonePolicy:
             raise VaultError("write_forbidden", "The reader profile cannot write.")
         if mode not in ("append", "replace"):
             raise VaultError("invalid_request", "mode must be 'append' or 'replace'.")
-        path = self.vault.normalize(rel)
+        # decide on the path the filesystem resolves to (symlinks, aliases), not the spelling
+        path = self.vault.normalize(self.vault.rel_of(self.vault.abspath(rel)))
         parts = path.split("/")
         low = [p.casefold() for p in parts]
         exists = self.vault.is_file(path)
@@ -344,10 +411,13 @@ class ZonePolicy:
             and actor.role == "subagent"
             and low[0] == "personal"
             and grant.agent.casefold() == me
-            and (job is None or grant.job_id == job)
+            and job is not None
+            and grant.job_id == job
+            and session is not None
+            and grant.session_id == session
             and path in grant.paths
         ):
-            return Decision(mode, path)  # type: ignore[arg-type]
+            return Decision(mode, path, f"grant:{grant.grant_id}")  # type: ignore[arg-type]
         if frontmatter_agent(self.vault.read_if_exists(path)) == me:
             if mode == "replace":
                 raise VaultError("write_not_granted", "replace needs a write grant.")
@@ -355,7 +425,7 @@ class ZonePolicy:
         if actor.role == "orchestrator":
             if mode == "replace":
                 raise VaultError("write_forbidden", "The orchestrator never replaces a note.")
-            return Decision("append" if confirmed else "confirm", path)
+            return Decision("append" if confirmed else "confirm", path, "confirm")
         raise VaultError(
             "write_not_granted",
             f"{path} is an existing note the owner did not ask you to edit. "

@@ -4,8 +4,12 @@ Endpoints are plain ``def`` so FastAPI runs them in its threadpool; all vault I/
 file or SQLite access and must stay off the event loop.
 """
 
+import asyncio
+import contextlib
 import hmac
+import logging
 import os
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,17 +23,81 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .agents import Agent, AgentRegistry, Snapshot
+from .audit import AuditLog
 from .pending import NewResult, PendingStore
-from .policy import Actor, GrantStore, Vault, VaultError, ZonePolicy
+from .policy import Actor, GrantStore, Vault, VaultError, ZonePolicy, check_job
 from .prompts import PromptAssembler
 from .schedules import due_schedules
 from .search import SearchService
 from .tools import CallCtx, Tools
 from .turns import TurnLog
 
+logger = logging.getLogger(__name__)
+
 Head = Literal["voice", "chat", "telegram"]
+MAX_BODY_BYTES = 64 * 1024
+MIN_TOKEN_CHARS = 32
+SWEEP_SECONDS = 60
+MAX_HEADER_CHARS = 128
+# Ids (agent, session, turn, job, grant, token) are capped at 128 characters.
+Id = Annotated[str, Field(max_length=128)]
+_MARKERS = re.compile(r"\[\s*(?:delivered\s*:|system\s+note)[^\]]*\]?", re.IGNORECASE)
+
+
+def strip_markers(text: str) -> str:
+    """Remove ``[delivered:...]`` and ``[System note...]`` look-alikes (prompt-frame spoofing)."""
+    while (out := _MARKERS.sub("", text)) != text:
+        text = out
+    return text.strip()
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+class BodyLimitMiddleware:
+    """Refuse request bodies over ``limit`` bytes with 413 (declared or streamed)."""
+
+    def __init__(self, app: ASGIApp, limit: int = MAX_BODY_BYTES) -> None:
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is not None and declared.isdigit() and int(declared) > self.limit:
+            await self._reject(scope, receive, send)
+            return
+        seen = 0
+        rejected = False
+
+        async def counting() -> Message:
+            nonlocal seen, rejected
+            msg = await receive()
+            if msg["type"] == "http.request":
+                seen += len(msg.get("body", b""))
+                if seen > self.limit:
+                    # answer now: the framework would turn the exception into a 400
+                    rejected = True
+                    await self._reject(scope, receive, send)
+                    raise _BodyTooLarge
+            return msg
+
+        async def guarded(msg: Message) -> None:
+            if not rejected:
+                await send(msg)
+
+        with contextlib.suppress(_BodyTooLarge):
+            await self.app(scope, counting, guarded)
+
+    async def _reject(self, scope: Scope, receive: Receive, send: Send) -> None:
+        body = {"error": {"code": "invalid_request", "message": "Request body too large."}}
+        await JSONResponse(body, status_code=413)(scope, receive, send)
 
 
 @dataclass(frozen=True)
@@ -59,6 +127,23 @@ class Settings:
             port=int(e.get("VAULT_SVC_PORT", "8080")),
         )
 
+    def validate(self) -> None:
+        """Refuse weak or shared tokens (raises ``ValueError``)."""
+        configured = {
+            "VAULT_SVC_TOKEN_N8N": self.token_n8n,
+            "VAULT_SVC_TOKEN_VOICE": self.token_voice,
+            "VAULT_SVC_TOKEN_CONSOLIDATE": self.token_consolidate,
+        }
+        seen: dict[str, str] = {}
+        for name, token in configured.items():
+            if not token:
+                continue
+            if len(token) < MIN_TOKEN_CHARS:
+                raise ValueError(f"{name} must be at least {MIN_TOKEN_CHARS} characters.")
+            if token in seen:
+                raise ValueError(f"{name} equals {seen[token]}; tokens must be distinct.")
+            seen[token] = name
+
     def tokens(self) -> list[tuple[str, "Principal"]]:
         out: list[tuple[str, Principal]] = []
         if self.token_n8n:
@@ -81,18 +166,18 @@ class Principal:
 
 
 class TurnIn(BaseModel):
-    agent: str
+    agent: Id
     head: Literal["voice", "chat", "telegram", "job"]
-    session: str
+    session: Id
     role: Literal["user", "assistant", "job"]
     text: str = Field(max_length=4000)
-    turn_id: str | None = None
-    job: str | None = None
+    turn_id: Id | None = None
+    job: Id | None = None
     path: str | None = None
 
 
 class SearchIn(BaseModel):
-    query: str
+    query: str = Field(max_length=500)
     area: Literal["", "personal", "project", "machine"] = ""
 
 
@@ -106,12 +191,12 @@ class FolderIn(BaseModel):
 
 class WriteIn(BaseModel):
     path: str
-    text: str
+    text: str = Field(max_length=20_000)
     mode: Literal["append", "replace"] = "append"
 
 
 class TokenIn(BaseModel):
-    token: str
+    token: Id
 
 
 class TextIn(BaseModel):
@@ -120,47 +205,47 @@ class TextIn(BaseModel):
 
 class JournalIn(BaseModel):
     text: str = Field(max_length=1000)
-    job: str | None = None
+    job: Id | None = None
     path: str | None = None
 
 
 class MemoryIn(BaseModel):
-    text: str
+    text: str = Field(max_length=20_000)
     through: date
 
 
 class ReportIn(BaseModel):
-    agent: str
+    agent: Id
     agent_version: int | None = None
-    job: str
+    job: Id
     source: Literal["voice", "chat", "telegram", "schedule"]
     title: str = Field(max_length=60)
-    text: str
+    text: str = Field(max_length=20_000)
 
 
 class GrantIn(BaseModel):
-    agent: str
-    job_id: str
-    session_id: str
-    turn_id: str
+    agent: Id
+    job_id: Id
+    session_id: Id
+    turn_id: Id
     paths: list[str] = Field(min_length=1, max_length=5)
 
 
 class PendingIn(BaseModel):
     job_id: str = Field(min_length=1, max_length=64)
-    agent: str
+    agent: Id
     version: int | None = None
     task: str = Field(max_length=2000)
     status: Literal["done", "error"]
     summary: str = Field(default="", max_length=1000)
     path: str | None = None
     caller: Literal["voice", "chat", "telegram", "schedule"]
-    session_id: str
+    session_id: Id
 
 
 class DeliveredIn(BaseModel):
     head: Head
-    session: str | None = None
+    session: Id | None = None
 
 
 # -- app -----------------------------------------------------------------------------------
@@ -177,6 +262,7 @@ class Services:
     tools: Tools
     prompts: PromptAssembler
     grants: GrantStore
+    audit: AuditLog
     tz: ZoneInfo
 
 
@@ -185,26 +271,62 @@ def build_services(settings: Settings, clock: Callable[[], datetime] | None = No
     now = clock or (lambda: datetime.now(tz))
     vault = Vault(settings.vault_path)
     registry = AgentRegistry(vault.root / "machine" / "agents")
-    turns = TurnLog(vault, now)
+    audit = AuditLog(settings.data_dir / "audit.log", now)
+    turns = TurnLog(vault, now, audit)
     pending = PendingStore(settings.data_dir / "pending.sqlite3", now)
     search = SearchService(vault, settings.search_backend)
     grants = GrantStore(now)
-    tools = Tools(vault, ZonePolicy(vault), grants, turns, search, registry.snapshot, now)
+    tools = Tools(
+        vault,
+        ZonePolicy(vault),
+        grants,
+        turns,
+        search,
+        registry.snapshot,
+        now,
+        audit,
+        settings.data_dir,
+    )
     prompts = PromptAssembler(vault, turns, pending, now)
-    return Services(settings, vault, registry, turns, pending, search, tools, prompts, grants, tz)
+    return Services(
+        settings, vault, registry, turns, pending, search, tools, prompts, grants, audit, tz
+    )
 
 
 def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) -> FastAPI:
+    settings.validate()
     svc = build_services(settings, clock)
     token_table = settings.tokens()
 
+    def sweep() -> None:
+        svc.grants.purge()
+        svc.tools.purge_confirms()
+
+    async def sweeper() -> None:
+        while True:
+            await asyncio.sleep(SWEEP_SECONDS)
+            sweep()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(sweeper())
         yield
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
         svc.pending.close()
 
-    app = FastAPI(title="vault-svc", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(
+        title="vault-svc",
+        version="1.0.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.add_middleware(BodyLimitMiddleware)
     app.state.svc = svc
+    app.state.sweep = sweep
 
     # -- errors ----------------------------------------------------------------------------
 
@@ -232,7 +354,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) 
         )
 
     @app.exception_handler(Exception)
-    def _internal(_: Request, exc: Exception) -> JSONResponse:
+    def _internal(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
         return JSONResponse(
             {"error": {"code": "internal", "message": "Internal error."}}, status_code=500
         )
@@ -274,6 +397,10 @@ def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) 
         x_source: Annotated[str | None, Header()] = None,
         x_grant: Annotated[str | None, Header()] = None,
     ) -> CallCtx:
+        for value in (x_caller_agent, x_session, x_job, x_source, x_grant):
+            if value is not None and len(value) > MAX_HEADER_CHARS:
+                raise VaultError("invalid_request", "A header value is too long.")
+        check_job(x_job)
         snap = svc.registry.snapshot()
         if principal.pinned:
             agent = snap.orchestrator
@@ -418,7 +545,13 @@ def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) 
     # -- logs ------------------------------------------------------------------------------
 
     @app.post("/turns")
-    def post_turn(_: Annotated[Principal, agent_or_system], body: TurnIn) -> dict[str, str]:
+    def post_turn(principal: Annotated[Principal, agent_or_system], body: TurnIn) -> dict[str, str]:
+        if principal.name == "voice" and (
+            body.head != "voice" or not body.session.startswith("voice:")
+        ):
+            raise VaultError(
+                "forbidden_scope", "The voice token may log only head 'voice' in 'voice:' sessions."
+            )
         snap = svc.registry.snapshot()
         if snap.orchestrator is None or body.agent.strip().casefold() != snap.orchestrator.name:
             raise VaultError("invalid_request", "The conversation log belongs to the orchestrator.")
@@ -498,11 +631,11 @@ def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) 
             NewResult(
                 job_id=body.job_id,
                 agent=agent.name,
-                task=body.task,
+                task=strip_markers(body.task),
                 status=body.status,
                 caller=body.caller,
                 session_id=body.session_id,
-                summary=body.summary,
+                summary=strip_markers(body.summary),
                 version=body.version or agent.meta.version,
                 path=body.path,
             )

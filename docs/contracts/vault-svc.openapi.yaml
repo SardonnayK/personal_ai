@@ -17,6 +17,22 @@ info:
 
     No other caller has a token (no Hermes, DSH or MCP callers).
 
+    vault-svc refuses to start if a configured token is shorter than 32 characters or equals
+    another token. `/docs`, `/redoc` and `/openapi.json` are disabled.
+
+    **Limits.** Request bodies over 64 KB get `413` (`invalid_request`). Ids (agent, session,
+    turn, job, grant, token) are at most 128 characters; header values at most 128.
+    `X-Job` and every `job` field must match `^[A-Za-z0-9._-]{1,64}$`.
+
+    **Audit.** Every vault write appends one metadata-only JSON line (no content) to
+    `/data/audit.log`: `ts`, `agent`, `job`, `session`, `path`, `mode`, `bytes` and `decision`
+    (`confirm`, `grant:<id>`, `own`, or `system` for system-scope writes).
+
+    **Paths.** Components containing `~`, any of `:<>"|?*`, control or format characters, a
+    trailing dot or space, or a Windows reserved device name (`CON`, `NUL`, `COM1`...) are
+    refused (`422`). Paths are NFC-normalised, the policy decides on the resolved path, and an
+    existing component must match the directory listing verbatim (no case or 8.3 aliases).
+
     **Caller identity.** Tool calls carry `X-Caller-Agent`. Headers are fixed in the
     workflow canvas, never supplied by the model. vault-svc applies that agent's rights.
 
@@ -259,6 +275,11 @@ paths:
         `machine/agents/<agent>/log/yyyy-mm-dd.md`. Written before the LLM runs so a crash leaves
         a record. `turn_id` may be client-generated (UUID) so a head need not wait for the write;
         it is what `POST /grants` matches paths against.
+
+        The voice token may post only `head: voice` in a `voice:<id>` session (`403
+        forbidden_scope` otherwise). A `turn_id` that was already logged returns `409 conflict`
+        and writes nothing. `job` must match `^[A-Za-z0-9._-]{1,64}$` and `path` must be a valid
+        vault path (it is normalised); otherwise `422`.
       requestBody:
         required: true
         content:
@@ -279,6 +300,8 @@ paths:
         "401":
           $ref: "#/components/responses/Error"
         "403":
+          $ref: "#/components/responses/Error"
+        "409":
           $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/Error"
@@ -404,8 +427,12 @@ paths:
 
         - A bare name goes to `personal/inbox/<kebab>.md`.
         - Orchestrator and existing human note: `needs_confirmation` plus a token; never `replace`.
-        - Subagent writer and existing human note: allowed only when `X-Grant` names that path
-          and `mode` is `append` or `replace`; otherwise `403 write_not_granted`.
+        - Subagent writer and existing human note: allowed only when `X-Grant` names that path,
+          the grant's `job_id` equals `X-Job` and its `session_id` equals `X-Session` (both
+          headers are required), and `mode` is `append` or `replace`; otherwise
+          `403 write_not_granted`.
+        - A `replace` first copies the old note to `/data/backups/<ts>-<path-slug>.md`.
+        - A granted write may not add or change `agent:` frontmatter (`403 write_forbidden`).
         - Never writable by any caller: `agent.md`, `memory.md`, `memory.prev.md`, `log/**`,
           another agent's folder (`403 write_forbidden`).
       parameters:
@@ -439,9 +466,11 @@ paths:
       operationId: toolConfirmWrite
       summary: Confirm a pending write
       description: |
-        Scope: `agent`. Succeeds only if `/turns` shows a new user turn in the same session since
-        the token was issued, matching `yes|yeah|yep|sure|do it|go ahead|confirm|please do`.
-        Tokens expire after 3 turns.
+        Scope: `agent`. Succeeds only if the FIRST user turn that `/turns` shows in the same
+        session after the token was issued matches `yes|yeah|yep|sure|do it|go ahead|confirm|
+        please do` (and is not a refusal). A first answer that is not a yes kills the token; the
+        caller must issue a new `write_note`. Issuing a token retires every older token of the
+        same agent and session. Tokens expire after 3 turns or 10 minutes.
       parameters:
         - $ref: "#/components/parameters/CallerAgent"
         - $ref: "#/components/parameters/Session"
@@ -574,7 +603,8 @@ paths:
       description: |
         Scope: `system`. Called by run-subagent when an async job ends, before it logs and nudges
         the voice callback. Idempotent on `job_id`: a repeat returns the stored row unchanged
-        with `200`. Results stay `pending` until marked delivered. Stored durably in the
+        with `200`. `[delivered:...]` and `[System note...]` patterns are stripped from `task` and
+        `summary` before storing. Results stay `pending` until marked delivered. Stored durably in the
         vault-svc data dir (`VAULT_SVC_DATA`, SQLite), so they survive a restart.
       requestBody:
         required: true
@@ -725,7 +755,9 @@ paths:
         Scope: `system`. Issues a grant only if the agent is an enabled writer and every path is an
         existing note under `personal/**` that is named in the user turn `turn_id` of `session`.
         Bound to one job, one turn, one agent and the listed paths (at most 5). Expires when
-        revoked or after 30 minutes.
+        revoked or after 30 minutes. A bare basename counts as named only if it is unique across
+        `personal/**` and at least 4 characters (without `.md`); otherwise the user must say
+        folder plus basename, the full path, or `[[link]]`. `-`, `_` and space are equivalent.
       requestBody:
         required: true
         content:
@@ -790,15 +822,21 @@ components:
     Session:
       name: X-Session
       in: header
-      description: "Session id: `voice:<id>`, `chat:<id>`, `tg:<chat_id>` or `schedule`."
+      description: |
+        Session id: `voice:<id>`, `chat:<id>`, `tg:<chat_id>` or `schedule`. Required for grant
+        use (must equal the grant's `session_id`).
       schema:
         type: string
+        maxLength: 128
     Job:
       name: X-Job
       in: header
-      description: Job id when running inside run-subagent.
+      description: |
+        Job id when running inside run-subagent. Required for grant use (must equal the grant's
+        `job_id`).
       schema:
         type: string
+        pattern: "^[A-Za-z0-9._-]{1,64}$"
     Source:
       name: X-Source
       in: header
@@ -845,6 +883,7 @@ components:
             - not_found
             - invalid_request
             - confirmation_invalid
+            - conflict
             - internal
         message:
           type: string
@@ -1000,14 +1039,17 @@ components:
           description: Optional client-generated id.
         job:
           type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
         path:
           type: string
+          description: Normalised; invalid vault paths are `422`.
     SearchRequest:
       type: object
       required: [query]
       properties:
         query:
           type: string
+          maxLength: 500
         area:
           type: string
           enum: ["", personal, project, machine]
@@ -1059,6 +1101,7 @@ components:
           description: A vault-relative path, or a bare name for the inbox.
         text:
           type: string
+          maxLength: 20000
         mode:
           type: string
           enum: [append, replace]
@@ -1074,7 +1117,12 @@ components:
           $ref: "#/components/schemas/NotePath"
         token:
           type: string
-          description: Present when `needs_confirmation`.
+          description: Present when `needs_confirmation`. Valid 10 minutes.
+        confirm_prompt:
+          type: string
+          description: |
+            Present when `needs_confirmation`. Server-generated question to put to the owner:
+            `Append <N> chars to <path>: <first 80 chars>?`.
         expires_in_turns:
           type: integer
           description: Present when `needs_confirmation`; 3.
@@ -1094,6 +1142,7 @@ components:
           type: integer
         job:
           type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
         source:
           type: string
           enum: [voice, chat, telegram, schedule]
@@ -1102,6 +1151,7 @@ components:
           maxLength: 60
         text:
           type: string
+          maxLength: 20000
     DueSchedule:
       type: object
       required: [agent, id, task]

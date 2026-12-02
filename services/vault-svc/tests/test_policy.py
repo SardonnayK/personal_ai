@@ -190,6 +190,7 @@ def test_is_named() -> None:
     assert is_named(p, "please fix personal/meetings/standup-notes.md")
     assert is_named(p, "edit personal/meetings/standup-notes please")
     assert is_named(p, "append to [[Standup-Notes]]")
-    assert is_named(p, "update the standup-notes note")
+    assert is_named(p, "update the standup-notes note", bare_ok=True)
+    assert not is_named(p, "update the standup-notes note")
     assert not is_named(p, "update my standup")
     assert not is_named(p, "update standup-notes-2")

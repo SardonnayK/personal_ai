@@ -118,7 +118,8 @@ In the workflow result the top-level object is the section 2 payload with `statu
 | `unauthorized` | missing or bad token | 401 |
 | `not_found` | note or token not found | 404 |
 | `invalid_request` | body or parameter failed validation | 422 |
-| `confirmation_invalid` | confirm token expired, unknown, or no new confirming turn | 409 |
+| `confirmation_invalid` | confirm token expired (3 turns or 10 minutes), or the first answer after it is missing or not a yes | 409 |
+| `conflict` | duplicate `turn_id` on `POST /turns` | 409 |
 | `model_error` | model call failed or timed out | - |
 | `internal` | anything else | 500 |
 

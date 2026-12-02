@@ -232,7 +232,7 @@ def test_writer_succeeds_with_a_valid_grant(client: TestClient, vault_root: Path
     assert g.status_code == 201, g.text
     grant = g.json()
     assert grant["paths"] == ["personal/meetings/x.md"] and grant["job_id"] == "j-1"
-    h = subagent(**{"X-Job": "j-1", "X-Grant": grant["grant_id"]})
+    h = subagent(**{"X-Job": "j-1", "X-Session": "voice:1", "X-Grant": grant["grant_id"]})
     r = client.post(
         "/tools/write_note",
         headers=h,
@@ -255,7 +255,7 @@ def test_writer_succeeds_with_a_valid_grant(client: TestClient, vault_root: Path
     assert r.status_code == 403
     r = client.post(
         "/tools/write_note",
-        headers=subagent(**{"X-Job": "j-2", "X-Grant": grant["grant_id"]}),
+        headers=subagent(**{"X-Job": "j-2", "X-Session": "voice:1", "X-Grant": grant["grant_id"]}),
         json={"path": "personal/meetings/x.md", "text": "z"},
     )
     assert r.status_code == 403
@@ -269,7 +269,7 @@ def test_writer_succeeds_with_a_valid_grant(client: TestClient, vault_root: Path
 
 
 def test_grant_expires_after_30_minutes(client: TestClient, clock: Clock) -> None:
-    turn = say(client, "edit x.md please", "voice:1")
+    turn = say(client, "edit personal/meetings/x.md please", "voice:1")
     g = client.post(
         "/grants",
         headers=N8N,
@@ -281,7 +281,7 @@ def test_grant_expires_after_30_minutes(client: TestClient, clock: Clock) -> Non
             "paths": ["personal/meetings/x.md"],
         },
     ).json()
-    h = subagent(**{"X-Job": "j", "X-Grant": g["grant_id"]})
+    h = subagent(**{"X-Job": "j", "X-Session": "voice:1", "X-Grant": g["grant_id"]})
     clock.advance(minutes=31)
     r = client.post(
         "/tools/write_note", headers=h, json={"path": "personal/meetings/x.md", "text": "z"}
@@ -361,21 +361,14 @@ def test_orchestrator_needs_confirmation_then_confirm_flow(
         vault_root / "personal/meetings/x.md"
     ).read_text() == "Standup notes about kiwi pricing.\n"
     token = body["token"]
+    assert body["confirm_prompt"] == (
+        "Append 17 chars to personal/meetings/x.md: - call the vendor?"
+    )
 
     # no new turn yet
     r = client.post("/tools/confirm_write", headers=sol(), json={"token": token})
     assert r.status_code == 409 and r.json()["error"]["code"] == "confirmation_invalid"
-    # a new turn that is not a yes
-    say(client, "hmm, let me think")
-    assert (
-        client.post("/tools/confirm_write", headers=sol(), json={"token": token}).status_code == 409
-    )
-    # a refusal containing "do it"
-    say(client, "no, don't do it")
-    assert (
-        client.post("/tools/confirm_write", headers=sol(), json={"token": token}).status_code == 409
-    )
-    # affirmative
+    # affirmative as the first turn after the token
     say(client, "Yes, go ahead.")
     r = client.post("/tools/confirm_write", headers=sol(), json={"token": token})
     assert r.status_code == 200 and r.json() == {
