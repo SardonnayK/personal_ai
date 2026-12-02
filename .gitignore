@@ -1,0 +1,6 @@
+.env
+
+# Vault scaffold / agent egress (generated or host-specific)
+config/private-mask/
+config/egress-proxy/allow/hermes.txt
+config/egress-proxy/allow/dsh.txt

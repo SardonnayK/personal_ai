@@ -1,0 +1,344 @@
+# Personal AI stack. Phase 1: core inference (Ollama) + Obsidian vault mount.
+# Later phases add services below; each head/service is gated by a profile so it
+# can be started/stopped without touching the core engine.
+#
+#   docker compose up -d ollama          # Phase 1
+#   ./scripts/setup-ollama.sh            # verify GPU, pull models, smoke test
+#
+# Host-specific values (vault path, ports, bind address) live in .env.
+
+name: personal_ai
+
+services:
+  # ---------------------------------------------------------------------------
+  # Core: always-on engine (no profile)
+  # ---------------------------------------------------------------------------
+  ollama:
+    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-0.40.19}   # pinned; bump deliberately
+    restart: unless-stopped
+    # n8n_net: lets the (egress-less) n8n reach Ollama. See the Phase 3 comment.
+    networks: [agent_net, n8n_net]
+    ports:
+      # Host-side bind address. Default loopback only; never 0.0.0.0 by default.
+      - "${BIND_ADDR:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"            # in-container listen; exposure is controlled by `ports` above
+      # --- VRAM budget (8 GB shared with STT/TTS in Phase 2) ---
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-30m}"
+      OLLAMA_MAX_LOADED_MODELS: "${OLLAMA_MAX_LOADED_MODELS:-2}"   # chat model + embedding model
+      OLLAMA_NUM_PARALLEL: "1"                # single user; more parallelism multiplies KV cache VRAM
+      OLLAMA_FLASH_ATTENTION: "1"             # supported on Turing (cc 7.5); shrinks KV cache
+      OLLAMA_KV_CACHE_TYPE: "${OLLAMA_KV_CACHE_TYPE:-q8_0}"        # needs flash attention
+      # Default context is 4k and the OpenAI-compatible API cannot set it, so set it server-side.
+      OLLAMA_CONTEXT_LENGTH: "${OLLAMA_CONTEXT_LENGTH:-8192}"
+      # --- Privacy: disable cloud models / web search. The image exposes no
+      # telemetry flag; Ollama server does not phone home beyond model pulls.
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - ollama_models:/root/.ollama
+      # Vault is read-only here: Ollama never needs to write notes. Writers
+      # (n8n, hermes, ...) mount it read-write in their own service.
+      - type: bind
+        source: ${VAULT_PATH:?Set VAULT_PATH in .env (absolute path to your Obsidian vault)}
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false   # fail instead of silently creating an empty fake vault
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      # Image has no curl/wget; the CLI talks to the local server.
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Phase 2 (profile: voice): STT + TTS behind an OpenAI-compatible API
+  # ---------------------------------------------------------------------------
+  speaches:
+    # Pinned stable 0.8.3 (CUDA 12.6.3 suits WSL2 drivers). `latest-cuda` is stale (0.8.1).
+    image: ghcr.io/speaches-ai/speaches:${SPEACHES_IMAGE_TAG:-0.8.3-cuda-12.6.3}
+    profiles: ["voice"]
+    restart: unless-stopped
+    networks: [agent_net]
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${SPEACHES_PORT:-8000}:8000"
+    environment:
+      # Telemetry is already off in the image (DO_NOT_TRACK, DISABLE_TELEMETRY,
+      # HF_HUB_DISABLE_TELEMETRY, GRADIO_ANALYTICS_ENABLED=False); restated so it
+      # survives an image change. OTEL export stays off (no OTLP endpoint set).
+      DO_NOT_TRACK: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      # TTLs: seconds a model stays in VRAM after last use; -1 = never unload.
+      # 0.8.3 has ONE ttl, WHISPER__TTL, which also governs Kokoro (source: dependencies.py
+      # passes config.whisper.ttl to the Kokoro manager). STT/TTS_MODEL_TTL are 0.9.x only.
+      # Default 30m matches OLLAMA_KEEP_ALIVE so a conversation never hits a cold start.
+      WHISPER__TTL: "${SPEACHES_MODEL_TTL:-1800}"
+      # Tell the (unused here) realtime API where the LLM lives, instead of localhost.
+      CHAT_COMPLETION_BASE_URL: "http://ollama:11434/v1"
+    volumes:
+      - speaches_cache:/home/ubuntu/.cache/huggingface/hub   # image runs as uid 1000 (ubuntu)
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      # curl exists in this image (wget does not).
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # voice-agent + coturn (profile: voice)
+  #
+  # WebRTC under Docker Desktop/WSL2: aiortc in a container only has container-internal
+  # addresses, which a Windows browser cannot reach, and we publish no UDP ranges. So
+  # media is relayed through coturn:
+  #   browser --TCP--> localhost:3478 (published) --> coturn --UDP relay--> coturn's own
+  #   agent_net IP <--TCP-- voice-agent (turn.localhost:3478 over the Docker network)
+  # Both sides are forced to `relay` candidates; the only published port is TCP 3478.
+  # Both ends must resolve the SAME ICE host (/start hands the list to the browser):
+  # `turn.localhost` is a network alias of coturn on agent_net (container side) and
+  # resolves to loopback in browsers (RFC 6761), hitting the published port.
+  # ---------------------------------------------------------------------------
+  coturn:
+    image: coturn/coturn:${COTURN_IMAGE_TAG:-4.19.2-alpine}   # pinned; runs as nobody
+    profiles: ["voice"]
+    restart: unless-stopped
+    networks:
+      agent_net:
+        aliases: [turn.localhost]
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:3478:3478/tcp"     # TCP only; no UDP is published
+    environment:
+      TURN_USER: "${TURN_USER:-voice}"
+      TURN_PASSWORD: "${TURN_PASSWORD:-}"           # generated into .env by setup-voice.sh
+    # Lockdown (each flag is deliberate):
+    #   --no-cli                    no admin surface (telnet CLI off; no web admin is started)
+    #   --no-udp                    clients talk TCP only (matches the one published port)
+    #   --no-tls                    no TLS: the only hops are browser->localhost loopback and
+    #                               agent->coturn on a private bridge; add TLS before
+    #                               exposing BIND_ADDR beyond loopback
+    #   --no-stun                   no unauthenticated STUN Binding answers
+    #   --no-tcp-relay              no RFC 6062 TCP relaying (only UDP relays are needed)
+    #   --lt-cred-mech + --user     every allocation needs the static long-term credential
+    #   --denied-peer-ip (all)      relay may reach NO peer ...
+    #   --allowed-peer-ip (own IP)  ... except coturn's own agent_net address, which is
+    #                               exactly where both relayed candidates live
+    #   --no-multicast-peers, quotas, small --min/max-port   bound abuse
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        [ -n "$$TURN_PASSWORD" ] || { echo "TURN_PASSWORD is empty. Run ./scripts/setup-voice.sh first." >&2; exit 1; }
+        IP=$$(hostname -i | cut -d' ' -f1)
+        exec turnserver --log-file=stdout --simple-log --no-software-attribute \
+          --listening-ip="$$IP" --listening-port=3478 --relay-ip="$$IP" \
+          --no-cli --no-udp --no-tls --no-stun --no-tcp-relay \
+          --fingerprint --lt-cred-mech --realm=personal-ai.local \
+          --user="$$TURN_USER:$$TURN_PASSWORD" \
+          --denied-peer-ip=0.0.0.0-255.255.255.255 \
+          --denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff \
+          --allowed-peer-ip="$$IP" --no-multicast-peers \
+          --user-quota=4 --total-quota=8 --min-port=49160 --max-port=49200
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]   # the turnserver binary carries a file capability; exec fails without it
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z \"$$(hostname -i | cut -d' ' -f1)\" 3478"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  voice-agent:
+    build: ./services/voice-agent
+    image: personal_ai/voice-agent:local
+    profiles: ["voice"]
+    restart: unless-stopped
+    networks: [agent_net]
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VOICE_AGENT_PORT:-7860}:7860"   # browser: http://localhost:7860/client/
+    depends_on:
+      ollama:   { condition: service_healthy }
+      speaches: { condition: service_healthy }
+      coturn:   { condition: service_healthy }
+    environment:
+      OLLAMA_BASE_URL: "http://ollama:11434"
+      OLLAMA_MODEL: "${OLLAMA_CHAT_MODEL:-hermes3:8b}"     # one knob, shared with setup-ollama.sh
+      SPEACHES_BASE_URL: "http://speaches:8000/v1"
+      STT_MODEL: "${SPEACHES_STT_MODEL:-Systran/faster-whisper-small}"
+      TTS_MODEL: "${SPEACHES_TTS_MODEL:-speaches-ai/Kokoro-82M-v1.0-ONNX}"
+      TTS_VOICE: "${SPEACHES_TTS_VOICE:-af_heart}"
+      VOICE_PORT: "7860"
+      VAULT_DIR: "/vault"
+      VAULT_WRITE_SUBDIR: "AI Inbox"
+      # TCP TURN (aiortc uses only the first TURN entry). Same list goes to the browser.
+      ICE_SERVERS: '[{"urls":"turn:turn.localhost:3478?transport=tcp","username":"${TURN_USER:-voice}","credential":"${TURN_PASSWORD:-}"}]'
+      ICE_TRANSPORT_POLICY: "relay"
+      LOG_LEVEL: "${VOICE_LOG_LEVEL:-INFO}"
+    volumes:
+      # --- TEMPORARY vault access (to be replaced by an MCP server). Swap or delete
+      # exactly these two mounts (+ VAULT_DIR/VAULT_WRITE_SUBDIR above); nothing else uses them.
+      - type: bind
+        source: ${VAULT_PATH:?Set VAULT_PATH in .env (absolute path to your Obsidian vault)}
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${VAULT_PATH}/AI Inbox
+        target: /vault/AI Inbox
+        bind:
+          create_host_path: false   # setup-voice.sh creates it; fail rather than create strays
+      # --- end temporary vault access
+    user: "10001:10001"
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+
+  # ---------------------------------------------------------------------------
+  # Phase 3 (profile: automation)  n8n
+  #
+  # Isolation design (default: n8n has NO internet egress):
+  #   n8n_net     `internal: true` network (no gateway => no route to the internet).
+  #               Holds n8n, n8n-proxy and ollama. n8n reaches http://ollama:11434 here.
+  #   agent_net   normal bridge. Only n8n-proxy and ollama are also on it; n8n is NOT.
+  # An internal network cannot publish host ports, so `n8n-proxy` (a tiny socat
+  # TCP forwarder, no logic) sits on both networks and is the ONLY thing publishing
+  # the UI/webhook port. n8n itself publishes nothing. Plain TCP forwarding keeps
+  # websockets/SSE working. Ollama joins n8n_net as a second network (it already has egress).
+  #
+  # Egress opt-in (the one toggle): N8N_NET_INTERNAL=false in .env, then
+  # `docker compose --profile automation up -d`. That makes n8n_net an ordinary
+  # bridge, giving n8n FULL outbound access (no per-host filtering). A Telegram-only
+  # allowlist (api.telegram.org) would need an egress proxy; not built.
+  #
+  # Vault: mounted read-only at /vault, with a nested read-write bind of only
+  # "AI Inbox" on top. The host folder must exist (scripts/setup-n8n.sh creates it);
+  # create_host_path:false stops compose from inventing a stray directory.
+  # ---------------------------------------------------------------------------
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:${N8N_IMAGE_TAG:-3.4.2}   # pinned; bump deliberately
+    profiles: ["automation"]
+    restart: unless-stopped
+    networks: [n8n_net]          # deliberately not agent_net (that one has egress)
+    # No `ports`: published by n8n-proxy. Refuse to start without a persistent key so
+    # n8n never auto-generates one that a later .env key would then mismatch.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ -n "$$N8N_ENCRYPTION_KEY" ] || { echo "N8N_ENCRYPTION_KEY is empty. Run ./scripts/setup-n8n.sh first." >&2; exit 1; }; exec tini -- /docker-entrypoint.sh'
+    environment:
+      N8N_ENCRYPTION_KEY: "${N8N_ENCRYPTION_KEY:-}"   # generated into .env by setup-n8n.sh; never change
+      WEBHOOK_URL: "http://localhost:${N8N_PORT:-5678}/"
+      # --- Offline / privacy flags (names verified against the 3.4.2 image) ---
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_WHATS_NEW_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
+      N8N_DYNAMIC_BANNERS_ENABLED: "false"
+      N8N_AI_GATEWAY_ENABLED: "false"
+      N8N_AI_ENABLED: "false"
+      N8N_COMMUNITY_PACKAGES_ENABLED: "false"
+      N8N_VERIFIED_PACKAGES_ENABLED: "false"
+      N8N_LICENSE_AUTO_RENEW_ENABLED: "false"
+      # Read/Write Files nodes may only touch the inbox (default would be ~/.n8n-files).
+      N8N_RESTRICT_FILE_ACCESS_TO: "/vault/AI Inbox"
+      GENERIC_TIMEZONE: "${TZ:-Africa/Johannesburg}"   # schedule/cron nodes
+      TZ: "${TZ:-Africa/Johannesburg}"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro      # starter workflows, imported by setup-n8n.sh
+      - type: bind
+        source: ${VAULT_PATH:?Set VAULT_PATH in .env (absolute path to your Obsidian vault)}
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${VAULT_PATH}/AI Inbox
+        target: /vault/AI Inbox
+        bind:
+          create_host_path: false   # setup-n8n.sh creates it; fail rather than create strays
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      # No curl in the image; busybox wget exists.
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5678/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  n8n-proxy:
+    image: alpine/socat:${N8N_PROXY_IMAGE_TAG:-1.8.0.3}   # pinned
+    profiles: ["automation"]
+    restart: unless-stopped
+    networks: [n8n_net, agent_net]    # bridge between the isolated net and the host-facing one
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${N8N_PORT:-5678}:5678"
+    command: ["TCP-LISTEN:5678,fork,reuseaddr", "TCP:n8n:5678"]
+    user: "65534:65534"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    depends_on:
+      n8n: { condition: service_healthy }
+
+  # Phase 4 (profile: hermes)      hermes-agent
+  # Phase 4 (profile: dsh)         dsh
+  # Add each service here with `profiles: ["<name>"]`, `networks: [agent_net]`,
+  # and, for anything that writes notes, the vault mounted read-write:
+  #   - ${VAULT_PATH}:/vault
+  # ---------------------------------------------------------------------------
+
+networks:
+  # Shared service network. Deliberately NOT `internal: true`: Ollama needs
+  # egress to pull models and an internal network cannot publish host ports.
+  agent_net:
+    name: agent_net
+  # Isolated network for n8n (see the n8n service). Internal (no egress) unless
+  # N8N_NET_INTERNAL=false.
+  n8n_net:
+    name: n8n_net
+    internal: ${N8N_NET_INTERNAL:-true}
+
+volumes:
+  ollama_models:
+  speaches_cache:
+  n8n_data:
