@@ -11,6 +11,13 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 ICE_SCHEMES = ("stun:", "stuns:", "turn:", "turns:")
 
 
+MIN_TOKEN_LEN = 32
+
+
+class ConfigError(ValueError):
+    """A required secret is missing or too weak."""
+
+
 class IceConfigError(ValueError):
     """ICE_SERVERS / ICE_TRANSPORT_POLICY is malformed."""
 
@@ -90,6 +97,12 @@ class Settings(BaseSettings):
     ice_transport_policy: Literal["all", "relay"] = "all"
     log_level: str = "INFO"
 
+    # Browser-facing hardening (comma-separated lists; basic auth is off unless both are set).
+    voice_allowed_origins: str = ""
+    voice_allowed_hosts: str = ""
+    voice_auth_user: str = ""
+    voice_auth_password: str = ""
+
     @field_validator("ice_servers", mode="before")
     @classmethod
     def _parse_ice(cls, value: object) -> object:
@@ -108,3 +121,31 @@ class Settings(BaseSettings):
         """Ollama's OpenAI-compatible endpoint (the service expects the /v1 suffix)."""
         base = self.ollama_base_url.rstrip("/")
         return base if base.endswith("/v1") else f"{base}/v1"
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        local = [f"http://localhost:{self.voice_port}", f"http://127.0.0.1:{self.voice_port}"]
+        return local + _split_csv(self.voice_allowed_origins)
+
+    @property
+    def allowed_hosts(self) -> list[str]:
+        return ["localhost", "127.0.0.1", *_split_csv(self.voice_allowed_hosts)]
+
+    @property
+    def auth_enabled(self) -> bool:
+        return bool(self.voice_auth_user and self.voice_auth_password)
+
+    def check_startup(self) -> None:
+        """Refuse to start with missing or weak secrets (called from ``main``)."""
+        for name, value in (
+            ("JOB_TOKEN", self.job_token),
+            ("VAULT_SVC_TOKEN_VOICE", self.vault_svc_token),
+        ):
+            if len(value) < MIN_TOKEN_LEN:
+                raise ConfigError(f"{name} must be set and at least {MIN_TOKEN_LEN} characters")
+        if bool(self.voice_auth_user) != bool(self.voice_auth_password):
+            raise ConfigError("VOICE_AUTH_USER and VOICE_AUTH_PASSWORD must be set together")
+
+
+def _split_csv(raw: str) -> list[str]:
+    return [item.strip() for item in raw.split(",") if item.strip()]

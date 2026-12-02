@@ -16,13 +16,24 @@ from loguru import logger
 from pipecat.frames.frames import FunctionCallResultProperties, TTSSpeakFrame
 from pipecat.services.llm_service import FunctionCallParams
 
-from voice_agent.jobs import TurnLogger
+from voice_agent.jobs import InflightJobs, TurnLogger
 from voice_agent.vaultclient import VaultClient, VaultError
 
 TOOL_NAMES = ("search_notes", "read_note", "write_note", "confirm_write", "log_today", "delegate")
 ON_IT = "On it."
 COULD_NOT_START = "I couldn't start that job."
 SILENT = FunctionCallResultProperties(run_llm=False)
+MAX_TOOL_CALLS_PER_TURN = 3
+MAX_TASK_CHARS = 2000
+MAX_EDIT_PATHS = 5
+TOOL_LIMIT_MESSAGE = (
+    "Tool call limit for this turn reached. Do not call more tools; answer the owner now "
+    "with what you have."
+)
+DELEGATE_LIMIT_MESSAGE = (
+    "Two background jobs are already running. Do not delegate again; tell the owner to wait "
+    "for one of them to finish."
+)
 
 
 def build_tools(
@@ -34,17 +45,39 @@ def build_tools(
     run_subagent_url: str,
     job_token: str,
     callback_base: str,
+    inflight: InflightJobs | None = None,
 ) -> list[Callable[..., Any]]:
+    jobs = inflight if inflight is not None else InflightJobs()
+    budget = {"turn": object(), "used": 0}  # tool calls spent in the current user turn
+
+    async def _over_budget(params: FunctionCallParams) -> bool:
+        """Count this call against the turn's budget; refuse (with an error result) past it."""
+        turn = turns.last_user_turn_id
+        if budget["turn"] != turn:
+            budget["turn"], budget["used"] = turn, 0
+        budget["used"] = int(budget["used"]) + 1
+        if int(budget["used"]) <= MAX_TOOL_CALLS_PER_TURN:
+            return False
+        await params.result_callback({"error": TOOL_LIMIT_MESSAGE, "code": "tool_limit"})
+        return True
+
     async def _vault_tool(params: FunctionCallParams, name: str, payload: dict[str, Any]) -> None:
+        if await _over_budget(params):
+            return
         await turns.flush()  # confirmations and grants are checked against logged turns
         try:
             result = await vault.tool(name, payload, session)
         except VaultError as exc:
             result = {"error": exc.message, "code": exc.code}
         if result.get("status") == "needs_confirmation":
+            ask = (
+                "Read confirm_prompt to the owner word for word as the question. "
+                if result.get("confirm_prompt")
+                else "Ask the owner to confirm. "
+            )
             result["instruction"] = (
-                "Ask the owner to confirm. Only after a clear yes in their next turn, call "
-                "confirm_write with this token."
+                f"{ask}Only after a clear yes in their next turn, call confirm_write with "
+                "this token."
             )
         await params.result_callback(result)
 
@@ -100,28 +133,39 @@ def build_tools(
             task: Complete task that stands alone; the subagent cannot hear this conversation.
             edit_paths: Existing personal notes the owner's request named and that may be edited.
         """
+        if await _over_budget(params):
+            return
+        if jobs.full():
+            await params.result_callback({"error": DELEGATE_LIMIT_MESSAGE, "code": "job_limit"})
+            return
         await turns.flush()  # the grant check needs the owner's turn to exist
         job_id = f"j-{uuid.uuid4().hex[:8]}"
         payload = {
             "job_id": job_id,
             "agent": agent,
-            "task": task,
+            "task": task[:MAX_TASK_CHARS],
             "caller": "voice",
             "session_id": session,
             "turn_id": turns.last_user_turn_id or uuid.uuid4().hex,
-            "edit_paths": edit_paths or [],
+            "edit_paths": (edit_paths or [])[:MAX_EDIT_PATHS],
             "callback_url": f"{callback_base.rstrip('/')}/internal/jobs/{job_id}",
         }
         started = False
-        try:
-            resp = await http.post(
-                run_subagent_url, json=payload, headers={"X-Job-Token": job_token}
-            )
-            started = resp.status_code == 202
+        if not job_token:  # never send an empty token
+            logger.error("JOB_TOKEN is empty: not calling run-subagent")
+        else:
+            jobs.add(job_id)  # counted before the request so concurrent calls cannot overshoot
+            try:
+                resp = await http.post(
+                    run_subagent_url, json=payload, headers={"X-Job-Token": job_token}
+                )
+                started = resp.status_code == 202
+                if not started:
+                    logger.warning(f"run-subagent answered HTTP {resp.status_code}")
+            except httpx.HTTPError as exc:
+                logger.warning(f"run-subagent request failed: {exc!r}")
             if not started:
-                logger.warning(f"run-subagent answered HTTP {resp.status_code}")
-        except httpx.HTTPError as exc:
-            logger.warning(f"run-subagent request failed: {exc!r}")
+                jobs.finish(job_id)
         # Canned speech, no LLM pass (U9). append_to_context=False keeps the tool-call/result
         # pair adjacent in the context.
         await params.llm.push_frame(

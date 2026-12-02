@@ -8,7 +8,7 @@ import pytest
 from pipecat.adapters.llm.schemas.direct_function import DirectFunctionWrapper
 from pipecat.frames.frames import TTSSpeakFrame
 
-from voice_agent.jobs import TurnLogger
+from voice_agent.jobs import InflightJobs, TurnLogger
 from voice_agent.tools import COULD_NOT_START, ON_IT, TOOL_NAMES, build_tools
 
 from .conftest import FakeVault
@@ -28,7 +28,9 @@ class N8n:
 
 
 class Harness:
-    def __init__(self, vault, n8n: N8n) -> None:
+    def __init__(
+        self, vault, n8n: N8n, *, inflight: InflightJobs | None = None, job_token: str = "jt"
+    ) -> None:
         self.pushed: list[Any] = []
         self.results: list[tuple[Any, Any]] = []
         self.turns = TurnLogger(vault, "voice:s1")
@@ -41,8 +43,9 @@ class Harness:
                 turns=self.turns,
                 session="voice:s1",
                 run_subagent_url=N8N_URL,
-                job_token="jt",
+                job_token=job_token,
                 callback_base="http://voice-agent:7860",
+                inflight=inflight,
             )
         }
 
@@ -119,8 +122,9 @@ async def test_vault_tools_call_vault_svc_with_the_session(h: Harness, fake: Fak
     await h.tools["search_notes"](h.params, query="kiwi")
     await h.tools["read_note"](h.params, path="personal/a.md")
     await h.tools["write_note"](h.params, path="idea", text="x")
+    h.turns.user_turn("and log it")  # the per-turn cap is 3 tool calls
     await h.tools["log_today"](h.params, text="did x")
-    assert fake.paths("POST") == [
+    assert [p for p in fake.paths("POST") if p != "/turns"] == [
         "/tools/search_notes",
         "/tools/read_note",
         "/tools/write_note",
@@ -146,3 +150,68 @@ async def test_confirm_flow_and_errors(h: Harness, fake: FakeVault) -> None:
     await h.tools["confirm_write"](h.params, token="tok1")
     assert h.results[1][0] == {"error": "Wait for a yes.", "code": "confirmation_invalid"}
     assert fake.bodies("/tools/confirm_write") == [{"token": "tok1"}]
+
+
+async def test_fourth_tool_call_in_a_turn_is_refused_and_a_new_turn_resets(
+    h: Harness, fake: FakeVault
+) -> None:
+    h.turns.user_turn("look things up")
+    for _ in range(3):
+        await h.tools["search_notes"](h.params, query="kiwi")
+    await h.tools["read_note"](h.params, path="personal/a.md")
+    refused = h.results[3][0]
+    assert refused["code"] == "tool_limit" and "answer" in refused["error"]
+    assert len(fake.bodies("/tools/search_notes")) == 3
+    assert fake.bodies("/tools/read_note") == []
+
+    h.turns.user_turn("next question")
+    await h.tools["search_notes"](h.params, query="kiwi")
+    assert "error" not in h.results[4][0]
+
+
+async def test_third_concurrent_delegate_is_refused_until_a_job_finishes(vault, n8n: N8n) -> None:
+    inflight = InflightJobs()
+    h = Harness(vault, n8n, inflight=inflight)
+    for i in range(2):
+        h.turns.user_turn(f"job {i}")
+        await h.tools["delegate"](h.params, agent="scout", task="t")
+    h.turns.user_turn("third")
+    await h.tools["delegate"](h.params, agent="scout", task="t")
+    assert len(n8n.requests) == 2
+    assert h.results[2][0]["code"] == "job_limit" and h.results[2][1] is None
+
+    first = json.loads(n8n.requests[0].content)["job_id"]
+    inflight.finish(first)  # what the n8n nudge does
+    h.turns.user_turn("fourth")
+    await h.tools["delegate"](h.params, agent="scout", task="t")
+    assert len(n8n.requests) == 3
+
+
+async def test_delegate_truncates_task_and_edit_paths(h: Harness, n8n: N8n) -> None:
+    paths = [f"personal/{i}.md" for i in range(9)]
+    await h.tools["delegate"](h.params, agent="scribe", task="a" * 5000, edit_paths=paths)
+    body = json.loads(n8n.requests[0].content)
+    assert len(body["task"]) == 2000 and body["edit_paths"] == paths[:5]
+
+
+async def test_delegate_never_sends_an_empty_job_token(vault, n8n: N8n) -> None:
+    h = Harness(vault, n8n, job_token="")
+    await h.tools["delegate"](h.params, agent="scout", task="t")
+    assert n8n.requests == [] and h.pushed[0].text == COULD_NOT_START
+
+
+async def test_confirm_prompt_is_passed_through_to_be_read_verbatim(
+    h: Harness, fake: FakeVault
+) -> None:
+    fake.tool_replies["write_note"] = (
+        200,
+        {
+            "status": "needs_confirmation",
+            "token": "t",
+            "confirm_prompt": "Append 4 chars to personal/a.md: more?",
+        },
+    )
+    await h.tools["write_note"](h.params, path="personal/a.md", text="more")
+    result = h.results[0][0]
+    assert result["confirm_prompt"] == "Append 4 chars to personal/a.md: more?"
+    assert "word for word" in result["instruction"]

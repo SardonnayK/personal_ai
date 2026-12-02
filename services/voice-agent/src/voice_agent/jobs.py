@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -14,6 +15,10 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from voice_agent.vaultclient import VaultClient, VaultError
+
+MAX_INFLIGHT_JOBS = 2
+INFLIGHT_TTL_SECONDS = 1800.0  # a lost nudge must not block delegation for good
+RESERVATION_SECONDS = 30.0
 
 
 class TurnLogger:
@@ -34,7 +39,10 @@ class TurnLogger:
             try:
                 await coro_fn()
             except VaultError as exc:
-                logger.warning(f"vault-svc call failed: {exc}")
+                if exc.status == 409:  # duplicate turn_id: vault-svc already has this turn
+                    logger.debug(f"vault-svc already has this turn: {exc}")
+                else:
+                    logger.warning(f"vault-svc call failed: {exc}")
 
         self._tail = asyncio.create_task(run())
 
@@ -133,6 +141,32 @@ class LullMonitor:
         await self._raise(item)
 
 
+class InflightJobs:
+    """Delegated jobs not yet reported finished (by n8n's nudge); entries expire as a backstop."""
+
+    def __init__(self, limit: int = MAX_INFLIGHT_JOBS, ttl: float = INFLIGHT_TTL_SECONDS) -> None:
+        self._limit = limit
+        self._ttl = ttl
+        self._started: dict[str, float] = {}
+
+    def _prune(self) -> None:
+        cutoff = time.monotonic() - self._ttl
+        self._started = {j: t for j, t in self._started.items() if t > cutoff}
+
+    def full(self) -> bool:
+        self._prune()
+        return len(self._started) >= self._limit
+
+    def add(self, job_id: str) -> None:
+        self._started[job_id] = time.monotonic()
+
+    def finish(self, job_id: str) -> None:
+        self._started.pop(job_id, None)
+
+    def clear(self) -> None:
+        self._started.clear()
+
+
 class VoiceState:
     """Is a voice session connected? Also the hook the nudge endpoint calls."""
 
@@ -140,20 +174,42 @@ class VoiceState:
         self.session_id: str | None = None
         self.since: datetime | None = None
         self._on_nudge: Callable[[], Awaitable[None]] | None = None
+        self._reserved_at: float | None = None
+        self.inflight = InflightJobs()
 
     @property
     def live(self) -> bool:
         return self.session_id is not None
 
+    @property
+    def busy(self) -> bool:
+        """Connected, or an offer was accepted a moment ago and the bot is still starting."""
+        if self.live:
+            return True
+        return self._reserved_at is not None and (
+            time.monotonic() - self._reserved_at < RESERVATION_SECONDS
+        )
+
+    def reserve(self) -> bool:
+        """Claim the single voice slot for a new offer; False if it is taken."""
+        if self.busy:
+            return False
+        self._reserved_at = time.monotonic()
+        return True
+
     def connect(self, session_id: str, on_nudge: Callable[[], Awaitable[None]]) -> None:
         self.session_id = session_id
         self.since = datetime.now(UTC)
         self._on_nudge = on_nudge
+        self._reserved_at = None
+        self.inflight.clear()
 
     def disconnect(self) -> None:
         self.session_id = None
         self.since = None
         self._on_nudge = None
+        self._reserved_at = None
+        self.inflight.clear()
 
     async def nudge(self) -> None:
         if self._on_nudge is not None:
@@ -179,6 +235,7 @@ def install_internal_routes(app: FastAPI, state: VoiceState, job_token: str) -> 
         if not ok:
             return JSONResponse({"error": {"code": "unauthorized"}}, status_code=401)
         logger.info(f"nudge for job {job_id}")
+        state.inflight.finish(job_id)
         try:
             await state.nudge()
         except Exception as exc:  # the nudge is best effort; the result is already durable

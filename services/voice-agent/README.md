@@ -19,17 +19,24 @@ needs `localhost` or HTTPS.
 | `TTS_MODEL` | `speaches-ai/Kokoro-82M-v1.0-ONNX` | |
 | `TTS_VOICE` | `af_heart` | |
 | `VAULT_SVC_URL` | `http://vault-svc:8080` | |
-| `VAULT_SVC_TOKEN_VOICE` | empty | bearer token (scope `agent`, pinned to `sol`) |
+| `VAULT_SVC_TOKEN_VOICE` | required, 32+ chars | bearer token (scope `agent`, pinned to `sol`) |
 | `N8N_RUN_SUBAGENT_URL` | `http://n8n:5678/webhook/run-subagent` | `delegate` posts here |
-| `JOB_TOKEN` | empty | sent to n8n as `X-Job-Token`, and required on `POST /internal/jobs/{id}` (empty refuses every nudge) |
+| `JOB_TOKEN` | required, 32+ chars | sent to n8n as `X-Job-Token`, and required on `POST /internal/jobs/{id}` (empty refuses every nudge) |
 | `VOICE_CALLBACK_BASE` | `http://voice-agent:7860` | how n8n reaches this service; `callback_url` is `<base>/internal/jobs/<job_id>` |
 | `LULL_SECONDS` | `6` | quiet period before a pending result is raised |
 | `VOICE_PORT` | `7860` | listens on `0.0.0.0` |
 | `ICE_SERVERS` | empty | JSON list of `{urls, username?, credential?}`; empty = host candidates only |
 | `ICE_TRANSPORT_POLICY` | `all` | `relay` forces TURN-only; requires a `turn:` entry |
+| `VOICE_ALLOWED_ORIGINS` | empty | extra browser origins, comma-separated (for example `https://box.tailnet.ts.net`). `http://localhost:${VOICE_PORT}` and `http://127.0.0.1:${VOICE_PORT}` are always allowed; a request with any other `Origin` gets 403, and the same list is passed to the runner as `--allowed-origins` (CORS) |
+| `VOICE_ALLOWED_HOSTS` | empty | extra `Host` names, comma-separated (for example the Tailscale name). `localhost` and `127.0.0.1` are always allowed; anything else gets 400 (blocks DNS rebinding). `/internal/*` additionally accepts `voice-agent` |
+| `VOICE_AUTH_USER` / `VOICE_AUTH_PASSWORD` | empty | HTTP basic auth on everything except `/internal/*` and `/health`; on only when both are set. Off by default for localhost; turn it on (and add the Tailscale host to the two lists above) before exposing the port over Tailscale |
 | `LOG_LEVEL` | `INFO` | |
 
-Invalid `ICE_SERVERS`, or `relay` without a TURN entry, stops startup with an error.
+Invalid `ICE_SERVERS`, or `relay` without a TURN entry, stops startup with an error. So does a
+`JOB_TOKEN` or `VAULT_SVC_TOKEN_VOICE` that is empty or shorter than 32 characters, or only one of
+`VOICE_AUTH_USER` / `VOICE_AUTH_PASSWORD`.
+
+Only one voice session can be live: a second `/start` or new offer gets 409 until it ends.
 
 `num_ctx` 8192 and keep-alive 30m are not set here: Ollama's `/v1` endpoint ignores them per
 request, so they come from the server (`OLLAMA_CONTEXT_LENGTH`, `OLLAMA_KEEP_ALIVE`), the same

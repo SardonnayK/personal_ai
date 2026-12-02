@@ -70,12 +70,14 @@ class ContextManager:
         self._no_think = no_think
         self.base = FALLBACK_PROMPT
         self.block = ""
+        self.shown: set[str] = set()  # pending job ids this session has been shown
 
     async def load(self, session: str) -> dict[str, Any]:
         """Fetch the prompt from vault-svc; use a minimal fallback if it is down."""
         try:
             prompt = await self._vault.get_prompt(session)
             self.set_system_message(prompt["system_message"])
+            self.shown.update(str(i) for i in prompt.get("pending_ids") or [])
         except (VaultError, KeyError) as exc:
             logger.error(f"could not load the system prompt from vault-svc, using fallback: {exc}")
             self.set_system_message(FALLBACK_PROMPT)
@@ -92,7 +94,9 @@ class ContextManager:
 
     async def refresh_pending(self) -> None:
         try:
-            self.block = (await self._vault.pending_block()).get("block", "").strip()
+            body = await self._vault.pending_block()
+            self.block = body.get("block", "").strip()
+            self.shown.update(str(i) for i in body.get("ids") or [])
         except VaultError as exc:
             logger.warning(f"pending refresh failed, keeping the last block: {exc}")
 

@@ -15,10 +15,11 @@ HEAD = "voice"
 
 
 class VaultError(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, status: int = 0) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+        self.status = status
 
 
 class VaultClient:
@@ -41,6 +42,8 @@ class VaultClient:
         params: dict[str, Any] | None = None,
         session: str | None = None,
     ) -> dict[str, Any]:
+        if not self._token:
+            raise VaultError("unauthorized", "no vault-svc token is configured")
         headers = {"Authorization": f"Bearer {self._token}", "X-Caller-Agent": AGENT}
         if session:
             headers["X-Session"] = session
@@ -58,8 +61,14 @@ class VaultClient:
         if resp.status_code >= 400:
             err = body.get("error") if isinstance(body, dict) else None
             if isinstance(err, dict):
-                raise VaultError(str(err.get("code", "internal")), str(err.get("message", "")))
-            raise VaultError("internal", f"vault-svc answered HTTP {resp.status_code}")
+                raise VaultError(
+                    str(err.get("code", "internal")),
+                    str(err.get("message", "")),
+                    resp.status_code,
+                )
+            raise VaultError(
+                "internal", f"vault-svc answered HTTP {resp.status_code}", resp.status_code
+            )
         return body if isinstance(body, dict) else {}
 
     async def get_prompt(self, session: str) -> dict[str, Any]:

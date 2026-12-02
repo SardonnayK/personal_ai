@@ -11,6 +11,8 @@ import re
 _OPENERS = ("<think>", "[delivered:")
 _OPEN = re.compile(r"<think>|\[delivered:")
 _MARKER = re.compile(r"\[delivered:\s*([^\]\s]{1,64})\s*\]")
+# Voice jobs are j-<8 hex>; n8n-started ones are j-<execution id>.
+JOB_ID_RE = re.compile(r"j-(?:[0-9a-f]{8}|[0-9]{1,12})")
 _CLOSE = "</think>"
 _MAX_MARKER = 90
 
