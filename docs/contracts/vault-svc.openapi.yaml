@@ -1,0 +1,991 @@
+openapi: 3.1.0
+info:
+  title: vault-svc
+  version: 1.0.0
+  summary: Single policy point and API in front of the Obsidian vault.
+  description: |
+    Base URL `http://vault-svc:8080`, internal networks only. Normative; see also
+    `agent-v1.md` and `run-subagent.md`.
+
+    **Auth.** Bearer tokens, each with scopes:
+
+    | Token | Scopes |
+    |---|---|
+    | `VAULT_SVC_TOKEN_N8N` | `agent`, `system` |
+    | `VAULT_SVC_TOKEN_VOICE` | `agent` (caller pinned to `sol`) |
+    | `VAULT_SVC_TOKEN_CONSOLIDATE` | `memory` |
+
+    No other caller has a token (no Hermes, DSH or MCP callers).
+
+    **Caller identity.** Tool calls carry `X-Caller-Agent`. Headers are fixed in the
+    workflow canvas, never supplied by the model. vault-svc applies that agent's rights.
+
+    **Errors.** Every non-2xx body is `{"error": {"code", "message", "details"?}}`.
+    Codes are listed in `run-subagent.md` section 3.
+
+    **Search backend seam (D4).** `search_notes` runs behind a backend interface selected by
+    `SEARCH_BACKEND` (`keyword` now; `embed` later, nomic-embed-text, a stubbed seam that is
+    not implemented). The request and response shapes never change between backends.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://vault-svc:8080
+    description: Internal network only
+security:
+  - bearerAuth: []
+tags:
+  - name: system
+    description: Health
+  - name: agents
+    description: Roster, prompts, schedules
+  - name: tools
+    description: Agent tools
+  - name: logs
+    description: Conversation log, journal, reports
+  - name: grants
+    description: Scoped write grants
+  - name: memory
+    description: Long-term memory and consolidation
+paths:
+  /health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Liveness and definition state
+      security: []
+      responses:
+        "200":
+          description: Healthy or degraded (an invalid orchestrator definition is `degraded`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: Not ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /agents:
+    get:
+      tags: [agents]
+      operationId: listAgents
+      summary: Roster of valid, enabled agents
+      description: "Scope: `agent`."
+      responses:
+        "200":
+          description: Roster.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agents]
+                properties:
+                  agents:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RosterEntry"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+  /agents/{name}/prompt:
+    get:
+      tags: [agents]
+      operationId: getAgentPrompt
+      summary: Assembled system message for an agent
+      description: |
+        Scope: `agent`. `{name}` is an agent name or the literal `orchestrator`.
+        Parts and caps are in `agent-v1.md` section 6. For `instance=subagent` the agent's own
+        `memory.md` and `index.md` are injected (D2). Orchestrator instances add the log tail,
+        roster and undelivered job results.
+      parameters:
+        - $ref: "#/components/parameters/AgentName"
+        - name: instance
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [voice, text, subagent]
+        - name: head
+          in: query
+          schema:
+            type: string
+            enum: [voice, chat, telegram]
+        - name: session
+          in: query
+          schema:
+            type: string
+        - name: model
+          in: query
+          description: Route model. `local` (default) truncates the body to 1,200 tokens.
+          schema:
+            type: string
+            enum: [local, cloud]
+            default: local
+      responses:
+        "200":
+          description: Prompt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Prompt"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /agents/{name}/consolidation-input:
+    get:
+      tags: [memory]
+      operationId: getConsolidationInput
+      summary: Inputs for one agent's nightly consolidation (D2)
+      description: "Scope: `memory`. Journal since the last `consolidated through` line; for `sol` also the conversation log."
+      parameters:
+        - $ref: "#/components/parameters/AgentName"
+      responses:
+        "200":
+          description: Inputs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsolidationInput"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /agents/{name}/memory:
+    put:
+      tags: [memory]
+      operationId: putAgentMemory
+      summary: Replace an agent's memory.md
+      description: |
+        Scope: `memory`. Keeps `memory.prev.md` and appends `consolidated through <date>` to the
+        agent's journal. Text over 2,200 characters is rejected.
+      parameters:
+        - $ref: "#/components/parameters/AgentName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemoryPut"
+      responses:
+        "200":
+          description: Written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /agents/{name}/journal:
+    post:
+      tags: [logs]
+      operationId: appendJournal
+      summary: Append a line to an agent's journal
+      description: "Scope: `system`. Used by run-subagent for every job, including reader jobs that have no write tool."
+      parameters:
+        - $ref: "#/components/parameters/AgentName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JournalAppend"
+      responses:
+        "200":
+          description: Appended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Written"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /shared/user:
+    put:
+      tags: [memory]
+      operationId: putSharedUser
+      summary: Replace machine/shared/user.md
+      description: "Scope: `memory`. Text over 1,400 characters is rejected."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemoryPut"
+      responses:
+        "200":
+          description: Written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /turns:
+    post:
+      tags: [logs]
+      operationId: postTurn
+      summary: Append a turn to the conversation log
+      description: |
+        Scope: `agent` or `system`. Writes `- HH:mm:ss · <head> · <role>: <text>` to
+        `machine/agents/<agent>/log/yyyy-mm-dd.md`. Written before the LLM runs so a crash leaves
+        a record. `turn_id` may be client-generated (UUID) so a head need not wait for the write;
+        it is what `POST /grants` matches paths against.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Turn"
+      responses:
+        "200":
+          description: Logged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [turn_id]
+                properties:
+                  turn_id:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /tools/search_notes:
+    post:
+      tags: [tools]
+      operationId: toolSearchNotes
+      summary: Search the vault
+      description: |
+        Scope: `agent`. Runs behind the `SEARCH_BACKEND` seam (D4). If `embed` is configured but
+        unavailable, the service answers with `keyword` and reports it in `backend`.
+      parameters:
+        - $ref: "#/components/parameters/CallerAgent"
+        - $ref: "#/components/parameters/Session"
+        - $ref: "#/components/parameters/Job"
+        - $ref: "#/components/parameters/Source"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchRequest"
+      responses:
+        "200":
+          description: Ranked results.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /tools/read_note:
+    post:
+      tags: [tools]
+      operationId: toolReadNote
+      summary: Read a note (capped at 4,000 characters)
+      description: "Scope: `agent`."
+      parameters:
+        - $ref: "#/components/parameters/CallerAgent"
+        - $ref: "#/components/parameters/Session"
+        - $ref: "#/components/parameters/Job"
+        - $ref: "#/components/parameters/Source"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  $ref: "#/components/schemas/NotePath"
+      responses:
+        "200":
+          description: Note text.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /tools/list_notes:
+    post:
+      tags: [tools]
+      operationId: toolListNotes
+      summary: List notes in a folder
+      description: "Scope: `agent`. Reader and writer profiles only."
+      parameters:
+        - $ref: "#/components/parameters/CallerAgent"
+        - $ref: "#/components/parameters/Session"
+        - $ref: "#/components/parameters/Job"
+        - $ref: "#/components/parameters/Source"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folder:
+                  type: string
+                  default: ""
+      responses:
+        "200":
+          description: Entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [folder, notes]
+                properties:
+                  folder:
+                    type: string
+                  notes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NotePath"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /tools/write_note:
+    post:
+      tags: [tools]
+      operationId: toolWriteNote
+      summary: Create, append to, or (granted) replace a note
+      description: |
+        Scope: `agent`. Rules per caller are in `agent-v1.md` section 8.
+
+        - A bare name goes to `personal/inbox/<kebab>.md`.
+        - Orchestrator and existing human note: `needs_confirmation` plus a token; never `replace`.
+        - Subagent writer and existing human note: allowed only when `X-Grant` names that path
+          and `mode` is `append` or `replace`; otherwise `403 write_not_granted`.
+        - Never writable by any caller: `agent.md`, `memory.md`, `memory.prev.md`, `log/**`,
+          another agent's folder (`403 write_forbidden`).
+      parameters:
+        - $ref: "#/components/parameters/CallerAgent"
+        - $ref: "#/components/parameters/Session"
+        - $ref: "#/components/parameters/Job"
+        - $ref: "#/components/parameters/Source"
+        - $ref: "#/components/parameters/Grant"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WriteRequest"
+      responses:
+        "200":
+          description: Outcome.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WriteResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /tools/confirm_write:
+    post:
+      tags: [tools]
+      operationId: toolConfirmWrite
+      summary: Confirm a pending write
+      description: |
+        Scope: `agent`. Succeeds only if `/turns` shows a new user turn in the same session since
+        the token was issued, matching `yes|yeah|yep|sure|do it|go ahead|confirm|please do`.
+        Tokens expire after 3 turns.
+      parameters:
+        - $ref: "#/components/parameters/CallerAgent"
+        - $ref: "#/components/parameters/Session"
+        - $ref: "#/components/parameters/Job"
+        - $ref: "#/components/parameters/Source"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        "200":
+          description: Written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WriteResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /tools/log_today:
+    post:
+      tags: [tools]
+      operationId: toolLogToday
+      summary: Append a line to today's daily note
+      description: "Scope: `agent` for agents (third daily line form), `system` for job lines. Line formats in `run-subagent.md` section 4."
+      parameters:
+        - $ref: "#/components/parameters/CallerAgent"
+        - $ref: "#/components/parameters/Session"
+        - $ref: "#/components/parameters/Job"
+        - $ref: "#/components/parameters/Source"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  maxLength: 1000
+      responses:
+        "200":
+          description: Appended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Written"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /reports:
+    post:
+      tags: [logs]
+      operationId: postReport
+      summary: Write a job report into the inbox
+      description: "Scope: `system`. Creates `personal/inbox/yyyymmdd-HHmm-<agent>-<slug>.md` with `type: report` frontmatter."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportRequest"
+      responses:
+        "200":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Written"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /schedules/due:
+    get:
+      tags: [agents]
+      operationId: getSchedulesDue
+      summary: Schedules due in a window
+      description: "Scope: `system`. Computes due jobs from `at`/`days` in the vault-svc TZ."
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Due jobs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DueSchedule"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /grants:
+    post:
+      tags: [grants]
+      operationId: createGrant
+      summary: Issue a scoped write grant (D2)
+      description: |
+        Scope: `system`. Issues a grant only if the agent is an enabled writer and every path is an
+        existing note under `personal/**` that is named in the user turn `turn_id` of `session`.
+        Bound to one job, one turn, one agent and the listed paths (at most 5). Expires when
+        revoked or after 30 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GrantRequest"
+      responses:
+        "201":
+          description: Issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Grant"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /grants/{grant_id}:
+    delete:
+      tags: [grants]
+      operationId: revokeGrant
+      summary: Revoke a grant
+      description: "Scope: `system`. Idempotent."
+      parameters:
+        - name: grant_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Revoked, or already gone.
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    AgentName:
+      name: name
+      in: path
+      required: true
+      description: Agent name, or `orchestrator` where accepted.
+      schema:
+        type: string
+        pattern: "^[a-z][a-z0-9-]{1,31}$"
+    CallerAgent:
+      name: X-Caller-Agent
+      in: header
+      required: true
+      description: Acting agent. Pinned by the token for voice (`sol`); fixed in the n8n workflow otherwise.
+      schema:
+        type: string
+        pattern: "^[a-z][a-z0-9-]{1,31}$"
+    Session:
+      name: X-Session
+      in: header
+      description: "Session id: `voice:<id>`, `chat:<id>`, `tg:<chat_id>` or `schedule`."
+      schema:
+        type: string
+    Job:
+      name: X-Job
+      in: header
+      description: Job id when running inside run-subagent.
+      schema:
+        type: string
+    Source:
+      name: X-Source
+      in: header
+      description: Caller of the job.
+      schema:
+        type: string
+        enum: [voice, chat, telegram, schedule]
+    Grant:
+      name: X-Grant
+      in: header
+      description: Grant id from `POST /grants`, held by writer jobs only.
+      schema:
+        type: string
+  responses:
+    Error:
+      description: Error. Codes are listed in `run-subagent.md` section 3.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorBody"
+  schemas:
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/Error"
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - agent_not_found
+            - agent_invalid
+            - agent_disabled
+            - not_subagent
+            - grant_denied
+            - write_not_granted
+            - write_forbidden
+            - forbidden_scope
+            - unauthorized
+            - not_found
+            - invalid_request
+            - confirmation_invalid
+            - internal
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    Health:
+      type: object
+      required: [status, search_backend]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        search_backend:
+          type: string
+          enum: [keyword, embed]
+          description: The backend actually serving search.
+        orchestrator:
+          type: string
+          description: Name and version of the loaded orchestrator, if valid.
+          examples: ["sol@1"]
+        invalid_agents:
+          type: array
+          items:
+            type: string
+    RosterEntry:
+      type: object
+      required: [name, version, display_name, role, description, model_hint, tool_profile]
+      properties:
+        name:
+          type: string
+        version:
+          type: integer
+        display_name:
+          type: string
+        role:
+          type: string
+          enum: [orchestrator, subagent]
+        description:
+          type: string
+        model_hint:
+          type: string
+          enum: [local, cloud, auto]
+        tool_profile:
+          type: string
+          enum: [orchestrator, reader, writer]
+    Prompt:
+      type: object
+      required: [name, version, role, system_message, model_hint, tool_profile, max_iterations, enabled]
+      properties:
+        name:
+          type: string
+        version:
+          type: integer
+        role:
+          type: string
+          enum: [orchestrator, subagent]
+        enabled:
+          type: boolean
+        system_message:
+          type: string
+        model_hint:
+          type: string
+          enum: [local, cloud, auto]
+        tool_profile:
+          type: string
+          enum: [orchestrator, reader, writer]
+        max_iterations:
+          type: integer
+          minimum: 1
+          maximum: 10
+        tts_voice:
+          type: [string, "null"]
+        greeting:
+          type: [string, "null"]
+    ConsolidationInput:
+      type: object
+      required: [agent, memory, journal, since]
+      properties:
+        agent:
+          type: string
+        memory:
+          type: string
+        journal:
+          type: string
+        log:
+          type: [string, "null"]
+          description: Conversation log since `since`; `sol` only.
+        user:
+          type: [string, "null"]
+          description: Current shared `user.md`.
+        since:
+          type: string
+          format: date
+    MemoryPut:
+      type: object
+      required: [text, through]
+      properties:
+        text:
+          type: string
+        through:
+          type: string
+          format: date
+          description: Date consolidated through.
+    MemoryResult:
+      type: object
+      required: [path, chars]
+      properties:
+        path:
+          type: string
+        chars:
+          type: integer
+    JournalAppend:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          maxLength: 1000
+        job:
+          type: string
+        path:
+          type: string
+    Turn:
+      type: object
+      required: [agent, head, session, role, text]
+      properties:
+        agent:
+          type: string
+          description: Log owner, normally `sol`.
+        head:
+          type: string
+          enum: [voice, chat, telegram, job]
+        session:
+          type: string
+        role:
+          type: string
+          enum: [user, assistant, job]
+        text:
+          type: string
+          maxLength: 4000
+          description: Stored as one line, newlines as ` ⏎`, capped at 1,000 characters.
+        turn_id:
+          type: string
+          description: Optional client-generated id.
+        job:
+          type: string
+        path:
+          type: string
+        delivered:
+          type: string
+          enum: [voice, chat, telegram]
+          description: Marks a job line delivered to that head.
+    SearchRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+        area:
+          type: string
+          enum: ["", personal, project, machine]
+          default: ""
+    SearchResult:
+      type: object
+      required: [backend, results]
+      properties:
+        backend:
+          type: string
+          enum: [keyword, embed]
+          description: Backend that produced the results.
+        results:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            required: [path, title, snippet, score]
+            properties:
+              path:
+                $ref: "#/components/schemas/NotePath"
+              title:
+                type: string
+              snippet:
+                type: string
+              score:
+                type: number
+                description: Backend-relative, higher is better; comparable only within one response.
+    NotePath:
+      type: string
+      description: Vault-relative path, lowercase zone prefix, e.g. `personal/inbox/pricing.md`.
+    ReadResult:
+      type: object
+      required: [path, text, truncated]
+      properties:
+        path:
+          $ref: "#/components/schemas/NotePath"
+        text:
+          type: string
+          maxLength: 4000
+        truncated:
+          type: boolean
+    WriteRequest:
+      type: object
+      required: [path, text]
+      properties:
+        path:
+          type: string
+          description: A vault-relative path, or a bare name for the inbox.
+        text:
+          type: string
+        mode:
+          type: string
+          enum: [append, replace]
+          default: append
+    WriteResult:
+      type: object
+      required: [status, path]
+      properties:
+        status:
+          type: string
+          enum: [created, appended, replaced, needs_confirmation]
+        path:
+          $ref: "#/components/schemas/NotePath"
+        token:
+          type: string
+          description: Present when `needs_confirmation`.
+        expires_in_turns:
+          type: integer
+          description: Present when `needs_confirmation`; 3.
+    Written:
+      type: object
+      required: [path]
+      properties:
+        path:
+          $ref: "#/components/schemas/NotePath"
+    ReportRequest:
+      type: object
+      required: [agent, job, source, title, text]
+      properties:
+        agent:
+          type: string
+        agent_version:
+          type: integer
+        job:
+          type: string
+        source:
+          type: string
+          enum: [voice, chat, telegram, schedule]
+        title:
+          type: string
+          maxLength: 60
+        text:
+          type: string
+    DueSchedule:
+      type: object
+      required: [agent, id, task]
+      properties:
+        agent:
+          type: string
+        id:
+          type: string
+        task:
+          type: string
+    GrantRequest:
+      type: object
+      required: [agent, job_id, session_id, turn_id, paths]
+      properties:
+        agent:
+          type: string
+        job_id:
+          type: string
+        session_id:
+          type: string
+        turn_id:
+          type: string
+        paths:
+          type: array
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/NotePath"
+    Grant:
+      type: object
+      required: [grant_id, agent, job_id, turn_id, paths, expires_at]
+      properties:
+        grant_id:
+          type: string
+        agent:
+          type: string
+        job_id:
+          type: string
+        turn_id:
+          type: string
+        paths:
+          type: array
+          items:
+            $ref: "#/components/schemas/NotePath"
+        expires_at:
+          type: string
+          format: date-time

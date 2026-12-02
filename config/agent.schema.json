@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://personal-ai.local/schemas/agent-1.json",
+  "title": "agent/1 frontmatter",
+  "description": "Frontmatter of machine/agents/<name>/agent.md. Body rules (voice brief, token budgets) are enforced by vault-svc validate, not by this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "version", "display_name", "role", "description", "model_hint", "tool_profile"],
+  "properties": {
+    "schema": {"const": "agent/1"},
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$"},
+    "version": {"type": "integer", "minimum": 1},
+    "display_name": {"type": "string", "minLength": 1, "maxLength": 40},
+    "role": {"enum": ["orchestrator", "subagent"]},
+    "description": {"type": "string", "minLength": 1, "maxLength": 120},
+    "enabled": {"type": "boolean", "default": true},
+    "model_hint": {"enum": ["local", "cloud", "auto"]},
+    "tool_profile": {"enum": ["orchestrator", "reader", "writer"]},
+    "max_iterations": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+    "tts_voice": {"type": "string", "minLength": 1},
+    "greeting": {"type": "string", "maxLength": 80},
+    "schedules": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/schedule"},
+      "uniqueItems": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"role": {"const": "orchestrator"}}, "required": ["role"]},
+      "then": {
+        "properties": {
+          "model_hint": {"enum": ["local", "cloud"]},
+          "tool_profile": {"const": "orchestrator"}
+        },
+        "not": {"required": ["schedules"]}
+      }
+    },
+    {
+      "if": {"properties": {"role": {"const": "subagent"}}, "required": ["role"]},
+      "then": {
+        "properties": {
+          "tool_profile": {"enum": ["reader", "writer"]}
+        },
+        "not": {"anyOf": [{"required": ["tts_voice"]}, {"required": ["greeting"]}]}
+      }
+    }
+  ],
+  "$defs": {
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "at", "days", "task"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
+        "at": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+        "days": {"type": "string", "pattern": "^(daily|weekdays|weekends|(mon|tue|wed|thu|fri|sat|sun)(,(mon|tue|wed|thu|fri|sat|sun))*)$"},
+        "task": {"type": "string", "minLength": 1, "maxLength": 600}
+      }
+    }
+  }
+}
