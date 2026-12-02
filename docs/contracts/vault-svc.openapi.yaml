@@ -47,6 +47,8 @@ tags:
     description: Scoped write grants
   - name: memory
     description: Long-term memory and consolidation
+  - name: pending
+    description: Durable queue of finished background results (D8)
 paths:
   /health:
     get:
@@ -99,7 +101,11 @@ paths:
         Scope: `agent`. `{name}` is an agent name or the literal `orchestrator`.
         Parts and caps are in `agent-v1.md` section 6. For `instance=subagent` the agent's own
         `memory.md` and `index.md` are injected (D2). Orchestrator instances add the log tail,
-        roster and undelivered job results.
+        roster and the pending-results block (D8, at most 3 lines, about 120 tokens; every
+        undelivered result, oldest first, whatever its origin session or head).
+
+        `{name}` is resolved forgivingly: case-folded slug, or `display_name` with a leading
+        "the " stripped. An unknown name returns `404 agent_not_found` with `details.roster`.
       parameters:
         - $ref: "#/components/parameters/AgentName"
         - name: instance
@@ -560,6 +566,156 @@ paths:
           $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/Error"
+  /pending:
+    post:
+      tags: [pending]
+      operationId: enqueuePending
+      summary: Enqueue a finished job result (D8)
+      description: |
+        Scope: `system`. Called by run-subagent when an async job ends, before it logs and nudges
+        the voice callback. Idempotent on `job_id`: a repeat returns the stored row unchanged
+        with `200`. Results stay `pending` until marked delivered. Stored durably in the
+        vault-svc data dir (`VAULT_SVC_DATA`, SQLite), so they survive a restart.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PendingEnqueue"
+      responses:
+        "200":
+          description: Already enqueued; the stored row.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingResult"
+        "201":
+          description: Enqueued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [pending]
+      operationId: listPending
+      summary: List pending results, oldest first
+      description: |
+        Scope: `agent` or `system`. Oldest first (enqueue order). `session` and `head` filter on
+        the result's origin (the job's `session_id` and `caller`); omit both to get every
+        undelivered result, which is what a new session wants.
+      parameters:
+        - name: session
+          in: query
+          description: Origin session id.
+          schema:
+            type: string
+        - name: head
+          in: query
+          description: Origin head.
+          schema:
+            type: string
+            enum: [voice, chat, telegram, schedule]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, delivered, all]
+            default: pending
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Results, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PendingResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /pending/block:
+    get:
+      tags: [pending]
+      operationId: getPendingBlock
+      summary: Compact pending-results block for prompt assembly
+      description: |
+        Scope: `agent`. At most 3 lines and about 120 tokens (see `agent-v1.md` section 6).
+        Lists every undelivered result, oldest first; with more than 3 pending it shows 2 plus
+        `+N more pending`. `block` is empty and `ids` is `[]` when nothing is pending. The voice
+        instance calls this every orchestrator turn.
+      responses:
+        "200":
+          description: Block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingBlock"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+  /pending/{job_id}/delivered:
+    post:
+      tags: [pending]
+      operationId: markPendingDelivered
+      summary: Mark a result delivered
+      description: |
+        Scope: `agent` or `system`. Called by a head once the model actually mentioned the result
+        (the `[delivered:<job_id>]` marker). Idempotent: a repeat keeps the first delivery data.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [head]
+              properties:
+                head:
+                  type: string
+                  enum: [voice, chat, telegram]
+                session:
+                  type: string
+      responses:
+        "200":
+          description: The row, now `delivered`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingResult"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
   /grants:
     post:
       tags: [grants]
@@ -618,10 +774,11 @@ components:
       name: name
       in: path
       required: true
-      description: Agent name, or `orchestrator` where accepted.
+      description: |
+        Agent name, or `orchestrator` where accepted. Resolved forgivingly (case-folded slug or
+        display name without a leading "the "), so no pattern is enforced here.
       schema:
         type: string
-        pattern: "^[a-z][a-z0-9-]{1,31}$"
     CallerAgent:
       name: X-Caller-Agent
       in: header
@@ -749,6 +906,11 @@ components:
           type: boolean
         system_message:
           type: string
+        pending_ids:
+          type: array
+          description: Job ids shown in the pending-results block of this prompt (orchestrator instances only).
+          items:
+            type: string
         model_hint:
           type: string
           enum: [local, cloud, auto]
@@ -829,7 +991,10 @@ components:
         text:
           type: string
           maxLength: 4000
-          description: Stored as one line, newlines as ` ⏎`, capped at 1,000 characters.
+          description: |
+            Stored as one line, newlines as ` ⏎`, capped at 1,000 characters. For `role: job`
+            send `<agent>: <summary>`; the line is stored as
+            `job: <text> [[path]] (job <id>)`. Delivery is tracked by `/pending`, not here.
         turn_id:
           type: string
           description: Optional client-generated id.
@@ -837,10 +1002,6 @@ components:
           type: string
         path:
           type: string
-        delivered:
-          type: string
-          enum: [voice, chat, telegram]
-          description: Marks a job line delivered to that head.
     SearchRequest:
       type: object
       required: [query]
@@ -951,6 +1112,75 @@ components:
           type: string
         task:
           type: string
+    PendingEnqueue:
+      type: object
+      required: [job_id, agent, task, status, caller, session_id]
+      properties:
+        job_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        agent:
+          type: string
+        version:
+          type: integer
+        task:
+          type: string
+          maxLength: 2000
+          description: Stored and shown truncated.
+        status:
+          type: string
+          enum: [done, error]
+        summary:
+          type: string
+          maxLength: 1000
+          description: The `SUMMARY:` line; the error message when `status` is `error`.
+        path:
+          type: [string, "null"]
+          description: Report note, if one was written.
+        caller:
+          type: string
+          enum: [voice, chat, telegram, schedule]
+          description: Origin head.
+        session_id:
+          type: string
+          description: Origin session.
+    PendingResult:
+      allOf:
+        - $ref: "#/components/schemas/PendingEnqueue"
+        - type: object
+          required: [state, created_at]
+          properties:
+            state:
+              type: string
+              enum: [pending, delivered]
+            created_at:
+              type: string
+              format: date-time
+            delivered_at:
+              type: [string, "null"]
+              format: date-time
+            delivered_head:
+              type: [string, "null"]
+            delivered_session:
+              type: [string, "null"]
+    PendingBlock:
+      type: object
+      required: [block, ids, count]
+      properties:
+        block:
+          type: string
+          description: The lines, newline separated; empty when nothing is pending.
+          examples:
+            - "- [j-7f3a] scout: pricing notes -> Three tiers; details in the report. [[personal/inbox/20261202-1405-scout-pricing.md]]"
+        ids:
+          type: array
+          description: Job ids shown in `block`, oldest first.
+          items:
+            type: string
+        count:
+          type: integer
+          description: Total undelivered results, including any not shown.
     GrantRequest:
       type: object
       required: [agent, job_id, session_id, turn_id, paths]

@@ -1,0 +1,24 @@
+{
+  "schema": "tool-profiles/1",
+  "note": "Normative. Identical tool names in voice-agent and n8n. Every profile has at most 6 tools. Implemented by vault-svc POST /tools/<name> except delegate (run-subagent workflow).",
+  "orchestrator": [
+    {"name": "search_notes", "description": "Search the vault. Returns ranked paths with snippets.", "params": {"query": {"type": "string", "required": true}, "area": {"type": "string", "required": false, "default": "", "enum": ["", "personal", "project", "machine"]}}},
+    {"name": "read_note", "description": "Read one note by path (capped at 4000 characters).", "params": {"path": {"type": "string", "required": true}}},
+    {"name": "write_note", "description": "Create a note (a bare name goes to personal/inbox/<kebab>.md) or append to an existing one, subject to policy.", "params": {"path": {"type": "string", "required": true}, "text": {"type": "string", "required": true}, "mode": {"type": "string", "required": false, "default": "append", "enum": ["append", "replace"], "note": "replace needs a write grant; orchestrator never replaces"}}},
+    {"name": "confirm_write", "description": "Confirm a pending write after the owner said yes in a new turn.", "params": {"token": {"type": "string", "required": true}}},
+    {"name": "log_today", "description": "Append one line to today's daily note.", "params": {"text": {"type": "string", "required": true}}},
+    {"name": "delegate", "description": "Hand a self-contained task to a subagent. Not a vault-svc tool: calls the run-subagent workflow.", "params": {"agent": {"type": "string", "required": true}, "task": {"type": "string", "required": true}, "edit_paths": {"type": "array", "items": "string", "required": false, "default": [], "note": "Existing personal notes the owner's request named and the subagent may edit. vault-svc verifies them against the user turn."}}}
+  ],
+  "reader": [
+    {"name": "search_notes", "description": "Search the vault. Returns ranked paths with snippets.", "params": {"query": {"type": "string", "required": true}, "area": {"type": "string", "required": false, "default": "", "enum": ["", "personal", "project", "machine"]}}},
+    {"name": "read_note", "description": "Read one note by path (capped at 4000 characters).", "params": {"path": {"type": "string", "required": true}}},
+    {"name": "list_notes", "description": "List notes in a folder.", "params": {"folder": {"type": "string", "required": false, "default": ""}}}
+  ],
+  "writer": [
+    {"name": "search_notes", "description": "Search the vault. Returns ranked paths with snippets.", "params": {"query": {"type": "string", "required": true}, "area": {"type": "string", "required": false, "default": "", "enum": ["", "personal", "project", "machine"]}}},
+    {"name": "read_note", "description": "Read one note by path (capped at 4000 characters).", "params": {"path": {"type": "string", "required": true}}},
+    {"name": "list_notes", "description": "List notes in a folder.", "params": {"folder": {"type": "string", "required": false, "default": ""}}},
+    {"name": "write_note", "description": "Create a note or append to one this job or this agent owns. Editing an existing personal note needs the job's write grant (X-Grant); otherwise write a suggestion note to personal/inbox.", "params": {"path": {"type": "string", "required": true}, "text": {"type": "string", "required": true}, "mode": {"type": "string", "required": false, "default": "append", "enum": ["append", "replace"], "note": "replace only on a granted path"}}},
+    {"name": "log_today", "description": "Append one line to today's daily note.", "params": {"text": {"type": "string", "required": true}}}
+  ]
+}

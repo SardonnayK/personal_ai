@@ -97,7 +97,7 @@ Normative list in `config/tool-profiles.json`; at most 6 tools per profile.
 | writer | reader + `write_note`, `log_today` | 5 |
 
 - `delegate(agent, task, edit_paths=[])` carries the grant request (D2, section 8). It does not add a tool.
-- `write_note(path, text, mode="append")`: `mode` is `append` or `replace`; `replace` is accepted only on a granted path.
+- `write_note(path, text, mode="append")`: `mode` is `append` or `replace`; `replace` is accepted on a granted path and on files inside the agent's own folder (so it can keep `index.md` current); never on any other existing note.
 - Search goes through a backend seam (D4): `SEARCH_BACKEND=keyword` now, `embed` later (nomic-embed-text, stubbed, not implemented). The tool signature and result shape do not change; see the OpenAPI `SearchResult.backend` field.
 - `remember` does not exist: "remember X" goes into the conversation log and consolidation prioritises such lines.
 
@@ -115,11 +115,12 @@ vault-svc assembles `GET /agents/{name}/prompt` and caps each part in code. Loca
 | Own `index.md` (1,500 chars, D2) | 0 | 0 | 375 |
 | Recent cross-head turns (orchestrator log tail) | 600 | 1,200 | 0 |
 | Roster line | 100 | 100 | 0 |
-| Pending job results not yet delivered | 150 | 150 | 0 |
+| Pending-results block (D8): at most 3 lines, about 120 tokens | 120 | 120 | 0 |
 | Tool schemas | 800 | 800 | 700 |
 | Task | - | - | 600 |
 | Fixed total | about 3.3k | about 3.9k | about 3.9k |
 
+- **Pending-results block (D8).** Built by vault-svc from the durable pending queue (`GET /pending/block`), not from the log tail. It lists every undelivered result, oldest first, regardless of session or head, so a result survives a hang-up, a restart and a new session on any head. Format: at most 3 lines, `- [<job_id>] <agent>: <task, 30 chars> -> <summary>` with `[[path]]` when a report exists; when more than 3 are pending the block shows 2 results and `+N more pending`. Capped at 120 tokens in code. Orchestrator turns re-fetch it every turn (voice: `GET /pending/block`; text: part of `GET /agents/{name}/prompt`). The base prompt tells the model to bring a result up only when the talk touches it, never to interrupt the current thread, and to end the reply that mentions it with the marker `[delivered:<job_id>]` (heads strip the marker and call `POST /pending/{job_id}/delivered`). Job lines in the conversation log whose job is still pending are left out of the log tail so a result is not shown twice.
 - D2: every subagent prompt includes that agent's own `memory.md` and `index.md`, injected at spin-up, so it has its previous knowledge. The orchestrator also gets `index.md` on demand through `read_note`, not injected.
 - `read_note` is capped at 4,000 characters.
 - Cloud: body uncapped, log tail up to 4,000 tokens.
