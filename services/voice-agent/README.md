@@ -13,7 +13,7 @@ needs `localhost` or HTTPS.
 | Variable | Default | Notes |
 |---|---|---|
 | `OLLAMA_BASE_URL` | `http://ollama:11434` | `/v1` is appended if missing |
-| `LOCAL_MODEL` | `qwen3:8b` | the one local model tag (shared with n8n); must support tools. `qwen3*` gets `/no_think` in the system message |
+| `LOCAL_MODEL` | `qwen3:8b` | the one local model tag (shared with n8n); must support tools. `qwen3*` gets `reasoning_effort: "none"` on every Ollama request (the only switch that turns thinking off on `/v1`; `think` is ignored there) plus `/no_think` in the system message as a backup |
 | `SPEACHES_BASE_URL` | `http://speaches:8000/v1` | |
 | `STT_MODEL` | `Systran/faster-whisper-small` | |
 | `TTS_MODEL` | `speaches-ai/Kokoro-82M-v1.0-ONNX` | |

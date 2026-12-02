@@ -60,6 +60,20 @@ class OrchestratorLLM(OLLamaLLMService):
         await super().process_frame(frame, direction)
 
 
+def make_llm(
+    settings: Settings, prepare: Callable[[LLMContext], Awaitable[None]] | None = None
+) -> OrchestratorLLM:
+    """Build the Ollama LLM. qwen3 gets reasoning_effort "none" on every request: Ollama's /v1
+    ignores `think` and `/no_think` alone does not stop thinking (spike U5)."""
+    llm_settings = OLLamaLLMService.Settings(model=settings.local_model)
+    if settings.local_model.startswith("qwen3"):
+        # Settings.extra is merged into the request kwargs; extra_body goes into the JSON as-is.
+        llm_settings.extra = {"extra_body": {"reasoning_effort": "none"}}
+    return OrchestratorLLM(
+        prepare=prepare, base_url=settings.ollama_openai_url, settings=llm_settings
+    )
+
+
 def lull_instruction(item: dict[str, Any]) -> str:
     where = f" Full result at {item['path']}." if item.get("path") else ""
     what = "failed" if item.get("status") == "error" else "finished"
@@ -110,11 +124,7 @@ async def bot(runner_args: RunnerArguments) -> None:
         base_url=settings.speaches_base_url,
         settings=OpenAISTTService.Settings(model=settings.stt_model),
     )
-    llm = OrchestratorLLM(
-        prepare=prepare,
-        base_url=settings.ollama_openai_url,
-        settings=OLLamaLLMService.Settings(model=settings.local_model),
-    )
+    llm = make_llm(settings, prepare)
     tts = SpeachesTTSService(
         base_url=settings.speaches_base_url,
         model=settings.tts_model,
