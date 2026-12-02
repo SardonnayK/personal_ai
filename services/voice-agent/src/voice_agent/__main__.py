@@ -8,10 +8,12 @@ from __future__ import annotations
 import sys
 
 from loguru import logger
+from pipecat.runner import run as runner
 from pipecat.runner.run import main as runner_main
 
 from voice_agent.bot import bot, get_settings
 from voice_agent.dtls import apply_dtls_version_cap
+from voice_agent.jobs import STATE, install_internal_routes
 from voice_agent.webrtc import (
     apply_ice_transport_policy,
     export_ice_servers,
@@ -33,6 +35,7 @@ def main() -> None:
     export_ice_servers(settings.ice_servers)
     apply_ice_transport_policy(settings.ice_transport_policy)
     install_routes_and_middleware(_configure_logging)
+    install_internal_routes(runner.app, STATE, settings.job_token)
     sys.argv = [
         sys.argv[0],
         "-t",

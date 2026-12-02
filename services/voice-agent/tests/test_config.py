@@ -70,9 +70,12 @@ def test_invalid_entries_rejected(raw: str) -> None:
 def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(Settings.model_fields):
         monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.delenv("VAULT_SVC_TOKEN_VOICE", raising=False)
     s = Settings()
     assert s.ice_servers == [] and s.ice_transport_policy == "all"
-    assert s.voice_port == 7860 and s.vault_write_subdir == "AI Inbox" and not s.vault_read_only
+    assert s.voice_port == 7860 and s.local_model == "qwen3:8b"
+    assert s.lull_seconds == 6.0
+    assert s.vault_svc_url == "http://vault-svc:8080" and s.vault_svc_token == ""
     assert s.ollama_openai_url == "http://ollama:11434/v1"
     assert s.speaches_base_url == "http://speaches:8000/v1"
 

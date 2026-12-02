@@ -1,0 +1,66 @@
+"""Small Pipecat frame processors used by the voice pipeline."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+from voice_agent.jobs import LullMonitor
+from voice_agent.textclean import StreamCleaner
+
+
+class TextCleaner(FrameProcessor):
+    """Between the LLM and TTS: drop <think> blocks and [delivered:<id>] markers."""
+
+    def __init__(self, on_delivered: Callable[[str], None], **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self._cleaner = StreamCleaner()
+        self._on_delivered = on_delivered
+
+    def _report(self) -> None:
+        ids, self._cleaner.delivered = self._cleaner.delivered, []
+        for job_id in ids:
+            self._on_delivered(job_id)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, LLMTextFrame) and direction == FrameDirection.DOWNSTREAM:
+            frame.text = self._cleaner.feed(frame.text)
+            self._report()
+            if frame.text:
+                await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, LLMFullResponseEndFrame):
+            tail = self._cleaner.flush()
+            if tail:
+                await self.push_frame(LLMTextFrame(tail), direction)
+        elif isinstance(frame, LLMFullResponseStartFrame | InterruptionFrame):
+            self._cleaner.reset()
+        await self.push_frame(frame, direction)
+
+
+class SpeechWatcher(FrameProcessor):
+    """After the transport output: tells the lull monitor when the bot starts and stops."""
+
+    def __init__(self, monitor: LullMonitor, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self._monitor = monitor
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if direction == FrameDirection.DOWNSTREAM:
+            if isinstance(frame, BotStartedSpeakingFrame):
+                self._monitor.bot_started()
+            elif isinstance(frame, BotStoppedSpeakingFrame):
+                self._monitor.bot_stopped()
+        await self.push_frame(frame, direction)

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ICE_SCHEMES = ("stun:", "stuns:", "turn:", "turns:")
@@ -64,19 +63,27 @@ def parse_ice_servers(raw: str) -> list[IceServer]:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore")
+    model_config = SettingsConfigDict(extra="ignore", populate_by_name=True)
 
     ollama_base_url: str = "http://ollama:11434"
-    ollama_model: str = "hermes3:8b"
+    # One local model tag serves every local role (voice, n8n, local subagents). num_ctx 8192 and
+    # keep_alive 30m are set server-side (OLLAMA_CONTEXT_LENGTH / OLLAMA_KEEP_ALIVE): Ollama's
+    # /v1 endpoint ignores them per request.
+    local_model: str = "qwen3:8b"
 
     speaches_base_url: str = "http://speaches:8000/v1"
     stt_model: str = "Systran/faster-whisper-small"
     tts_model: str = "speaches-ai/Kokoro-82M-v1.0-ONNX"
     tts_voice: str = "af_heart"
 
-    vault_dir: Path = Path("/vault")
-    vault_write_subdir: str = "AI Inbox"
-    vault_read_only: bool = False
+    vault_svc_url: str = "http://vault-svc:8080"
+    vault_svc_token: str = Field(default="", validation_alias="VAULT_SVC_TOKEN_VOICE")
+    n8n_run_subagent_url: str = "http://n8n:5678/webhook/run-subagent"
+    # Shared secret: sent to n8n as X-Job-Token, and required on the nudge callback.
+    job_token: str = ""
+    # How n8n reaches this service (the callback_url base).
+    voice_callback_base: str = "http://voice-agent:7860"
+    lull_seconds: float = 6.0
 
     voice_port: int = 7860
     ice_servers: Annotated[list[IceServer], NoDecode] = []

@@ -1,7 +1,9 @@
 # voice-agent
 
 Full-duplex voice agent: Pipecat 1.17 + SmallWebRTC, Silero VAD with barge-in, STT/TTS via
-Speaches, LLM via Ollama (function calling), and tools over a markdown vault.
+Speaches and LLM via Ollama (function calling). It is the voice instance of the orchestrator
+`sol`: its system prompt and all vault access come from vault-svc, and long jobs are delegated to
+subagents through the n8n `run-subagent` workflow. It never touches the vault directly.
 
 Open `http://<host>:${VOICE_PORT}/client/` (Pipecat's prebuilt client). Microphone access
 needs `localhost` or HTTPS.
@@ -11,20 +13,27 @@ needs `localhost` or HTTPS.
 | Variable | Default | Notes |
 |---|---|---|
 | `OLLAMA_BASE_URL` | `http://ollama:11434` | `/v1` is appended if missing |
-| `OLLAMA_MODEL` | `hermes3:8b` | must support tools |
+| `LOCAL_MODEL` | `qwen3:8b` | the one local model tag (shared with n8n); must support tools. `qwen3*` gets `/no_think` in the system message |
 | `SPEACHES_BASE_URL` | `http://speaches:8000/v1` | |
 | `STT_MODEL` | `Systran/faster-whisper-small` | |
 | `TTS_MODEL` | `speaches-ai/Kokoro-82M-v1.0-ONNX` | |
 | `TTS_VOICE` | `af_heart` | |
-| `VAULT_DIR` | `/vault` | |
-| `VAULT_WRITE_SUBDIR` | `AI Inbox` | the only folder writes may touch |
-| `VAULT_READ_ONLY` | `false` | `true` refuses all writes |
+| `VAULT_SVC_URL` | `http://vault-svc:8080` | |
+| `VAULT_SVC_TOKEN_VOICE` | empty | bearer token (scope `agent`, pinned to `sol`) |
+| `N8N_RUN_SUBAGENT_URL` | `http://n8n:5678/webhook/run-subagent` | `delegate` posts here |
+| `JOB_TOKEN` | empty | sent to n8n as `X-Job-Token`, and required on `POST /internal/jobs/{id}` (empty refuses every nudge) |
+| `VOICE_CALLBACK_BASE` | `http://voice-agent:7860` | how n8n reaches this service; `callback_url` is `<base>/internal/jobs/<job_id>` |
+| `LULL_SECONDS` | `6` | quiet period before a pending result is raised |
 | `VOICE_PORT` | `7860` | listens on `0.0.0.0` |
 | `ICE_SERVERS` | empty | JSON list of `{urls, username?, credential?}`; empty = host candidates only |
 | `ICE_TRANSPORT_POLICY` | `all` | `relay` forces TURN-only; requires a `turn:` entry |
 | `LOG_LEVEL` | `INFO` | |
 
 Invalid `ICE_SERVERS`, or `relay` without a TURN entry, stops startup with an error.
+
+`num_ctx` 8192 and keep-alive 30m are not set here: Ollama's `/v1` endpoint ignores them per
+request, so they come from the server (`OLLAMA_CONTEXT_LENGTH`, `OLLAMA_KEEP_ALIVE`), the same
+values n8n uses, so Ollama never reloads the model.
 
 Example (local coturn over TCP):
 
@@ -37,12 +46,43 @@ Notes: aiortc uses only the first STUN and first TURN entry; a `turn:` URL witho
 `?transport=` defaults to UDP. The same list is returned to the browser by `/start`.
 No Google STUN is used on either side.
 
-## Vault tools
+## Orchestrator behaviour
 
-`search_notes`, `read_note`, `list_notes` read any `.md` in the vault. `create_note` and
-`append_to_note` only write under `VAULT_DIR/VAULT_WRITE_SUBDIR`. Paths must be relative,
-`.md`, without `..`, and must resolve (after symlinks) inside the vault. Hidden folders
-(`.obsidian`, ...) are skipped by search and list.
+**Prompt.** At session start `GET /agents/sol/prompt?instance=voice&head=voice&session=voice:<id>`
+returns the system message, which becomes the first message of the LLM context (the reply's
+`greeting` and `tts_voice` are used too). If vault-svc is down a minimal fallback prompt is used
+and the tools report errors.
+
+**Tools** (exactly the 6 of `config/tool-profiles.json`): `search_notes`, `read_note`,
+`write_note`, `confirm_write`, `log_today` call vault-svc with the voice token. `write_note` on an
+existing human note returns `needs_confirmation` plus a token; the model asks the owner and calls
+`confirm_write` only after a yes in a later turn. `delegate(agent, task, edit_paths)` posts
+`{job_id, agent, task, caller:"voice", session_id, turn_id, edit_paths, callback_url}` to n8n
+(`X-Job-Token`) and speaks "On it." directly (`TTSSpeakFrame`, tool result with `run_llm=False`),
+so there is no second LLM pass. If n8n does not answer 202 it speaks "I couldn't start that job."
+
+**Turn log.** Every user and assistant turn is posted to `POST /turns` (`head=voice`, session id,
+client-generated `turn_id`), in order, without blocking the conversation. Tools wait for the
+backlog first, because confirmations and write grants are checked against logged turns.
+
+**Background results (D8).** Finished jobs live in vault-svc's pending queue, not here.
+- Every LLM run re-reads `GET /pending/block` into the end of the system message, so the model
+  can mention a result when the talk touches it.
+- When the bot has stopped speaking and there has been no speech for `LULL_SECONDS`, the agent
+  fetches the oldest undelivered result (from any session) and injects an instruction to raise it
+  in one or two sentences, then runs the LLM. One result per lull; it never fires while the user
+  or the bot is speaking, and a result is raised at most once per session. Results left over from
+  an earlier session are raised at the first lull of a new one.
+- The model ends the reply that mentions a result with `[delivered:<job_id>]`. The marker is
+  stripped before TTS (as are `<think>` blocks) and `POST /pending/{job_id}/delivered` is called.
+  Until then the result stays pending.
+- `POST /internal/jobs/{job_id}` is the nudge from n8n: header `X-Job-Token` (401 without it),
+  answers `202`, re-reads the pending block and starts the lull timer. It carries no result.
+- `GET /internal/status` returns `{"voice_live": bool, "since": <iso or null>}`; n8n uses it to
+  route `auto` subagents.
+
+**Context.** Before each LLM run the messages are trimmed (oldest turns first, system message
+kept) to at most 7,600 estimated tokens, counting 800 tokens for the tool schemas.
 
 ## Regression note: DTLS handshake hang (cryptography 51 / OpenSSL 4.1)
 

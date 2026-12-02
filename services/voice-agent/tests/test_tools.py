@@ -1,0 +1,148 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from pipecat.adapters.llm.schemas.direct_function import DirectFunctionWrapper
+from pipecat.frames.frames import TTSSpeakFrame
+
+from voice_agent.jobs import TurnLogger
+from voice_agent.tools import COULD_NOT_START, ON_IT, TOOL_NAMES, build_tools
+
+from .conftest import FakeVault
+
+PROFILES = Path(__file__).parents[3] / "config" / "tool-profiles.json"
+N8N_URL = "http://n8n:5678/webhook/run-subagent"
+
+
+class N8n:
+    def __init__(self, status: int = 202) -> None:
+        self.status = status
+        self.requests: list[httpx.Request] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(self.status, json={"job_id": "x"})
+
+
+class Harness:
+    def __init__(self, vault, n8n: N8n) -> None:
+        self.pushed: list[Any] = []
+        self.results: list[tuple[Any, Any]] = []
+        self.turns = TurnLogger(vault, "voice:s1")
+        http = httpx.AsyncClient(transport=httpx.MockTransport(n8n.handle))
+        self.tools = {
+            fn.__name__: fn
+            for fn in build_tools(
+                vault=vault,
+                http=http,
+                turns=self.turns,
+                session="voice:s1",
+                run_subagent_url=N8N_URL,
+                job_token="jt",
+                callback_base="http://voice-agent:7860",
+            )
+        }
+
+        async def push_frame(frame: Any) -> None:
+            self.pushed.append(frame)
+
+        async def result_callback(result: Any, properties: Any = None) -> None:
+            self.results.append((result, properties))
+
+        self.params = SimpleNamespace(
+            llm=SimpleNamespace(push_frame=push_frame), result_callback=result_callback
+        )
+
+
+@pytest.fixture
+def n8n() -> N8n:
+    return N8n()
+
+
+@pytest.fixture
+def h(vault, n8n: N8n) -> Harness:
+    return Harness(vault, n8n)
+
+
+def test_exactly_the_six_orchestrator_tools_with_valid_schemas(h: Harness) -> None:
+    profile = json.loads(PROFILES.read_text())["orchestrator"]
+    assert set(h.tools) == set(TOOL_NAMES) == {t["name"] for t in profile}
+    assert len(h.tools) == 6
+    schemas = {n: DirectFunctionWrapper(fn).to_function_schema() for n, fn in h.tools.items()}
+    assert schemas["delegate"].required == ["agent", "task"]
+    assert "edit_paths" in schemas["delegate"].properties
+
+
+async def test_delegate_posts_payload_and_speaks_without_an_llm_run(h: Harness, n8n: N8n) -> None:
+    turn_id = h.turns.user_turn("have scout look at kiwi")
+    await h.tools["delegate"](h.params, agent="scout", task="Find kiwi notes", edit_paths=None)
+
+    (req,) = n8n.requests
+    assert str(req.url) == N8N_URL and req.headers["x-job-token"] == "jt"
+    body = json.loads(req.content)
+    job_id = body["job_id"]
+    assert body == {
+        "job_id": job_id,
+        "agent": "scout",
+        "task": "Find kiwi notes",
+        "caller": "voice",
+        "session_id": "voice:s1",
+        "turn_id": turn_id,
+        "edit_paths": [],
+        "callback_url": f"http://voice-agent:7860/internal/jobs/{job_id}",
+    }
+    (frame,) = h.pushed
+    assert isinstance(frame, TTSSpeakFrame) and frame.text == ON_IT
+    assert frame.append_to_context is False
+    ((result, props),) = h.results
+    assert result["status"] == "started" and props.run_llm is False
+
+
+async def test_delegate_turn_is_logged_before_the_webhook_fires(h: Harness, vault, fake) -> None:
+    h.turns.user_turn("hello")
+    await h.tools["delegate"](h.params, agent="scout", task="t")
+    assert fake.bodies("/turns")[0]["turn_id"] == h.turns.last_user_turn_id
+
+
+async def test_delegate_failure_speaks_the_canned_error(vault) -> None:
+    h = Harness(vault, N8n(status=500))
+    await h.tools["delegate"](h.params, agent="scout", task="t", edit_paths=["personal/a.md"])
+    assert h.pushed[0].text == COULD_NOT_START
+    ((result, props),) = h.results
+    assert "error" in result and props.run_llm is False
+
+
+async def test_vault_tools_call_vault_svc_with_the_session(h: Harness, fake: FakeVault) -> None:
+    await h.tools["search_notes"](h.params, query="kiwi")
+    await h.tools["read_note"](h.params, path="personal/a.md")
+    await h.tools["write_note"](h.params, path="idea", text="x")
+    await h.tools["log_today"](h.params, text="did x")
+    assert fake.paths("POST") == [
+        "/tools/search_notes",
+        "/tools/read_note",
+        "/tools/write_note",
+        "/tools/log_today",
+    ]
+    assert fake.bodies("/tools/write_note") == [{"path": "idea", "text": "x", "mode": "append"}]
+    assert fake.headers[-1]["x-session"] == "voice:s1"
+    assert all(r[1] is None for r in h.results)  # normal tools let the LLM run
+
+
+async def test_confirm_flow_and_errors(h: Harness, fake: FakeVault) -> None:
+    fake.tool_replies["write_note"] = (
+        200,
+        {"status": "needs_confirmation", "path": "personal/a.md", "token": "tok1"},
+    )
+    await h.tools["write_note"](h.params, path="personal/a.md", text="more")
+    assert h.results[0][0]["token"] == "tok1" and "confirm_write" in h.results[0][0]["instruction"]
+
+    fake.tool_replies["confirm_write"] = (
+        409,
+        {"error": {"code": "confirmation_invalid", "message": "Wait for a yes."}},
+    )
+    await h.tools["confirm_write"](h.params, token="tok1")
+    assert h.results[1][0] == {"error": "Wait for a yes.", "code": "confirmation_invalid"}
+    assert fake.bodies("/tools/confirm_write") == [{"token": "tok1"}]
