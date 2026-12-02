@@ -1,0 +1,144 @@
+{
+  "id": "telegrampoll0001",
+  "name": "telegram-poll (template)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "d656cb2e-1c2e-552b-9c3d-41ce8f720234",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -200
+      ],
+      "parameters": {
+        "content": "TEMPLATE, NOT IMPORTED. Untested: needs a Telegram bot token and an egress path (squid proxy, deferred by D9; n8n has no internet today). Replace __TELEGRAM_BOT_TOKEN__ and __TELEGRAM_OWNER_CHAT_ID__, then import by hand and publish.",
+        "height": 120,
+        "width": 520
+      }
+    },
+    {
+      "id": "d731b17a-7170-572d-9510-48861a6da61f",
+      "name": "Every 30 s",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e178d5ef-5b08-53a3-8f1d-66899c6e733f",
+      "name": "Get updates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.telegram.org/bot__TELEGRAM_BOT_TOKEN__/getUpdates",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "offset",
+              "value": "={{ $getWorkflowStaticData('global').offset || 0 }}"
+            },
+            {
+              "name": "timeout",
+              "value": "20"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "e164ce33-dace-576d-aca4-e92362e3c7e6",
+      "name": "Allowlist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Advance the offset; keep only plain text messages from the owner chat.\nconst upd = $input.first().json.result || [];\nconst sd = $getWorkflowStaticData('global');\nconst out = [];\nfor (const u of upd) {\n  sd.offset = u.update_id + 1;\n  const m = u.message;\n  if (m && m.text && String(m.chat.id) === '__TELEGRAM_OWNER_CHAT_ID__') out.push({ json: { chat_id: String(m.chat.id), text: m.text } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "206b83f0-749a-562c-9cc6-fdceb98e5f35",
+      "name": "Handle",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "telegramhandle01",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 s": {
+      "main": [
+        [
+          {
+            "node": "Get updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get updates": {
+      "main": [
+        [
+          {
+            "node": "Allowlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Allowlist": {
+      "main": [
+        [
+          {
+            "node": "Handle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

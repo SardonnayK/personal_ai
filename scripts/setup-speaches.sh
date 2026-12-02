@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Phase 2a: verify Speaches health + GPU, download missing models, round-trip smoke test.
 # Idempotent: safe to re-run. Config comes from .env (see .env.example).
-# Start the service first: docker compose --profile voice up -d speaches
+# Starts the service itself (no-op if it is already running).
 set -euo pipefail
 
 # shellcheck source=lib/common.sh
@@ -19,7 +19,8 @@ HOST="${BIND_ADDR:-127.0.0.1}"
 API="http://${HOST}:${SPEACHES_PORT:-8000}"
 PHRASE="The quick brown fox jumps over the lazy dog."
 
-# 1. Container health
+# 1. Start (no-op if running) and wait for health
+dc --profile voice up -d speaches >/dev/null || die "docker compose could not start speaches. Inspect: docker compose logs speaches"
 log "Waiting for speaches to be healthy..."
 wait_healthy speaches "${SPEACHES_WAIT_TIMEOUT:-120}"
 log "Container healthy."

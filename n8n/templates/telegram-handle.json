@@ -1,0 +1,469 @@
+{
+  "id": "telegramhandle01",
+  "name": "telegram-handle (template)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "b07995ca-7a73-5bd1-aa9f-3da720ea1bfd",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -200
+      ],
+      "parameters": {
+        "content": "TEMPLATE, NOT IMPORTED. Untested: needs a Telegram bot token and an egress path (squid proxy, deferred by D9; n8n has no internet today). Replace __TELEGRAM_BOT_TOKEN__ and __TELEGRAM_OWNER_CHAT_ID__, then import by hand and publish.",
+        "height": 120,
+        "width": 520
+      }
+    },
+    {
+      "id": "8fe594d0-c84d-5143-9f44-351d366d3231",
+      "name": "Execute trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "chat_id",
+              "type": "string"
+            },
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cb59df19-93d2-5331-b3c6-289fcb673594",
+      "name": "Classify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// /note <text> and @<agent> <task> are LLM-free shortcuts; everything else goes to the orchestrator.\nconst { chat_id, text } = $input.first().json;\nlet kind = 'chat', agent = '', body = text.trim();\nlet m;\nif ((m = body.match(/^\\/note\\s+([\\s\\S]+)/i))) { kind = 'note'; body = m[1]; }\nelse if ((m = body.match(/^@([a-z][a-z0-9-]{1,31})\\s+([\\s\\S]+)/i))) { kind = 'agent'; agent = m[1].toLowerCase(); body = m[2]; }\nreturn [{ json: { chat_id, kind, agent, body, session: 'tg:' + chat_id } }];"
+      }
+    },
+    {
+      "id": "e9c54462-8e54-5244-b449-f47cb01a5c7f",
+      "name": "Kind",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "k-note",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "note",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "note"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "k-agent",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "agent",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "agent"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "k-chat",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "chat",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "chat"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e1ab0a09-3b38-55bb-bce5-e5dfd6c2c490",
+      "name": "Save note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        -160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/write_note",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Source",
+              "value": "telegram"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Classify').first().json.session }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({path: 'tg-note-' + $now.toFormat('yyyyLLdd-HHmmss'), text: $('Classify').first().json.body}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "ff73037d-09d5-5f3e-919c-2b46eabe232e",
+      "name": "Run subagent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        700,
+        0
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "runsubagent0001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agent": "={{ $('Classify').first().json.agent }}",
+            "task": "={{ $('Classify').first().json.body }}",
+            "caller": "telegram",
+            "session_id": "={{ $('Classify').first().json.session }}",
+            "mode": "sync"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "agent",
+              "displayName": "agent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "caller",
+              "displayName": "caller",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "session_id",
+              "displayName": "session_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "5aae34b2-9aee-58c0-b806-3f548650a569",
+      "name": "Ask orchestrator",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        700,
+        160
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "orchestrator0001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "head": "telegram",
+            "session_id": "={{ $('Classify').first().json.session }}",
+            "text": "={{ $('Classify').first().json.body }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "head",
+              "displayName": "head",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "session_id",
+              "displayName": "session_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "d6f32b3a-21c1-535d-9cdd-0fee96809abc",
+      "name": "Reply text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nconst c = $('Classify').first().json;\nconst text = j.output || j.summary || (j.error && j.error.message) || (j.path ? 'Saved ' + j.path : 'Done.');\nreturn [{ json: { chat_id: c.chat_id, text: String(text).slice(0, 4000) } }];"
+      }
+    },
+    {
+      "id": "0e7ed885-6043-5e4e-83c4-626dc8c59b38",
+      "name": "Send message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/bot__TELEGRAM_BOT_TOKEN__/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({chat_id: $json.chat_id, text: $json.text}) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Execute trigger": {
+      "main": [
+        [
+          {
+            "node": "Classify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify": {
+      "main": [
+        [
+          {
+            "node": "Kind",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kind": {
+      "main": [
+        [
+          {
+            "node": "Save note",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run subagent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save note": {
+      "main": [
+        [
+          {
+            "node": "Reply text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run subagent": {
+      "main": [
+        [
+          {
+            "node": "Reply text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Reply text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply text": {
+      "main": [
+        [
+          {
+            "node": "Send message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

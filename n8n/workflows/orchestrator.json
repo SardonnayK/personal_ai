@@ -1,0 +1,993 @@
+{
+  "id": "orchestrator0001",
+  "name": "orchestrator",
+  "active": false,
+  "nodes": [
+    {
+      "id": "ab95c347-0d78-5d52-ba59-9a6af0b5e45c",
+      "name": "Webhook orchestrator",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "orchestrator",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "orchtoken000001",
+          "name": "Orch token"
+        }
+      },
+      "webhookId": "b3000000-0000-4000-8000-000000000001"
+    },
+    {
+      "id": "eaf27155-1fe0-51cd-ae20-b114195e0ced",
+      "name": "Chat page",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "public": true,
+        "mode": "hostedChat",
+        "authentication": "basicAuth",
+        "initialMessages": "Sol here. What's up?",
+        "options": {
+          "title": "Sol",
+          "subtitle": "Your assistant",
+          "responseMode": "lastNode",
+          "inputPlaceholder": "Ask Sol, or say 'ask scout ...'"
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "chatbasicauth001",
+          "name": "Chat page login"
+        }
+      },
+      "webhookId": "orchestrator-chat"
+    },
+    {
+      "id": "5407c3e0-0321-5f92-bbda-3ab5c2592d77",
+      "name": "Execute trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "head",
+              "type": "string"
+            },
+            {
+              "name": "session_id",
+              "type": "string"
+            },
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "07fc1ab8-13b0-5649-b8f8-9b2041ff8533",
+      "name": "Normalise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// One shape for all three triggers: {head, session_id, text, turn_id}.\nconst it = $input.first().json;\nconst s = v => String(v ?? '').replace(/\\u0000/g, '').trim();\nlet head = 'chat', raw = 'api', text = '';\nif (typeof it.chatInput === 'string') {            // hosted chat page\n  raw = s(it.sessionId) || 'page'; text = it.chatInput;\n} else if (it.body && typeof it.body === 'object') { // webhook\n  head = it.body.head === 'telegram' ? 'telegram' : 'chat';\n  raw = s(it.body.session_id) || 'api'; text = it.body.text;\n} else {                                            // Execute Workflow\n  head = ['chat', 'telegram'].includes(it.head) ? it.head : 'chat';\n  raw = s(it.session_id) || 'api'; text = it.text;\n}\nraw = raw.replace(/^(chat|tg):/, '').replace(/[^A-Za-z0-9:_.-]/g, '-').slice(0, 80);\ntext = s(text).slice(0, 4000);\nif (!text) throw new Error('empty message');\nconst session_id = (head === 'telegram' ? 'tg:' : 'chat:') + raw;\nconst turn_id = 't-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);\nreturn [{ json: { head, session_id, text, turn_id } }];"
+      }
+    },
+    {
+      "id": "f5d10723-3d8d-571b-a113-9786a7915eeb",
+      "name": "Load prompt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        200
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://vault-svc:8080/agents/orchestrator/prompt",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "instance",
+              "value": "text"
+            },
+            {
+              "name": "head",
+              "value": "={{ $('Normalise').first().json.head }}"
+            },
+            {
+              "name": "session",
+              "value": "={{ $('Normalise').first().json.session_id }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "eaadabb9-e123-50d8-948d-9e57f1124fbd",
+      "name": "Unavailable",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        740,
+        360
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "u1",
+              "name": "output",
+              "type": "string",
+              "value": "={{ 'assistant unavailable: ' + ($json.error?.message || 'vault-svc did not answer') }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3ead237b-3619-5376-969a-e56f4f639cca",
+      "name": "Log user turn",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/turns",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({agent: 'sol', head: $('Normalise').first().json.head, session: $('Normalise').first().json.session_id, role: 'user', text: $('Normalise').first().json.text, turn_id: $('Normalise').first().json.turn_id}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "a7b7cb90-126d-57aa-ac38-bad75a3833b3",
+      "name": "Agent orchestrator (sol)",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        980,
+        200
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Normalise').first().json.text }}",
+        "options": {
+          "systemMessage": "={{ $('Load prompt').first().json.system_message }}",
+          "maxIterations": "={{ $('Load prompt').first().json.max_iterations || 5 }}",
+          "returnIntermediateSteps": false
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ace3ef97-7e77-53af-9944-d9ef81fcae9e",
+      "name": "Ollama orchestrator",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        980,
+        460
+      ],
+      "parameters": {
+        "model": "__LOCAL_MODEL__",
+        "options": {
+          "temperature": 0,
+          "numCtx": 8192,
+          "keepAlive": "30m",
+          "think": false
+        }
+      },
+      "credentials": {
+        "ollamaApi": {
+          "id": "ollamalocal00001",
+          "name": "Ollama local"
+        }
+      }
+    },
+    {
+      "id": "436573b6-28b0-5841-bd1a-f8d35c00397d",
+      "name": "search_notes",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        560
+      ],
+      "parameters": {
+        "toolDescription": "Search the vault. Returns ranked paths with snippets.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/search_notes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Normalise').first().json.session_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $fromAI('query', 'search words or topic', 'string') }}"
+            },
+            {
+              "name": "area",
+              "value": "={{ $fromAI('area', 'optional: personal, project or machine; empty for all', 'string', '') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "03eca0a4-29f3-52f5-8022-c8d3ce38201a",
+      "name": "read_note",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        680
+      ],
+      "parameters": {
+        "toolDescription": "Read one note by path (capped at 4000 characters).",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/read_note",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Normalise').first().json.session_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "path",
+              "value": "={{ $fromAI('path', 'note path, e.g. personal/inbox/x.md', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "2d6ed4b1-6018-5164-81b0-acd2f728b2be",
+      "name": "write_note",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        800
+      ],
+      "parameters": {
+        "toolDescription": "Create a note (a bare name goes to personal/inbox/<kebab>.md) or append to an existing one, subject to policy.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/write_note",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Normalise').first().json.session_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "path",
+              "value": "={{ $fromAI('path', 'note path, or a bare name for a new inbox note', 'string') }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $fromAI('text', 'the text to write', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "0b780211-3624-558e-9627-16390b0b844e",
+      "name": "confirm_write",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        920
+      ],
+      "parameters": {
+        "toolDescription": "Confirm a pending write after the owner said yes in a new turn.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/confirm_write",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Normalise').first().json.session_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "={{ $fromAI('token', 'the confirmation token returned by write_note', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "42e1bb18-e0b2-5941-9b82-ec3c4df6898e",
+      "name": "log_today",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        1040
+      ],
+      "parameters": {
+        "toolDescription": "Append one line to today's daily note.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/log_today",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Normalise').first().json.session_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $fromAI('text', 'one line for the daily note of today', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "08ba536a-5121-5165-ae67-3961def5438b",
+      "name": "delegate",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        1160
+      ],
+      "parameters": {
+        "description": "Hand a self-contained task to a subagent. Not a vault-svc tool: calls the run-subagent workflow.",
+        "workflowId": {
+          "__rl": true,
+          "value": "runsubagent0001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agent": "={{ $fromAI('agent', 'subagent name from your roster', 'string') }}",
+            "task": "={{ $fromAI('task', 'complete self-contained task for the subagent', 'string') }}",
+            "edit_paths": "={{ $fromAI('edit_paths', 'comma-separated existing personal note paths the owner named and the subagent may edit; empty if none', 'string', '') }}",
+            "caller": "={{ $('Normalise').first().json.head }}",
+            "session_id": "={{ $('Normalise').first().json.session_id }}",
+            "turn_id": "={{ $('Normalise').first().json.turn_id }}",
+            "mode": "sync"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "agent",
+              "displayName": "agent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "edit_paths",
+              "displayName": "edit_paths",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "caller",
+              "displayName": "caller",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "session_id",
+              "displayName": "session_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "turn_id",
+              "displayName": "turn_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "10bc4a0e-dc7d-5a42-888f-78b51e36cac6",
+      "name": "Clean reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Strip <think> blocks and [delivered:<job_id>] markers; only ids that were pending count.\nconst j = $input.first().json;\nconst p = $('Load prompt').first().json;\nlet out = typeof j.output === 'string' ? j.output : (typeof j.text === 'string' ? j.text : '');\nif (!out && j.error) out = 'assistant unavailable: the model call failed';\nout = out.replace(/<think>[\\s\\S]*?<\\/think>/gi, '').replace(/<think>[\\s\\S]*$/i, '');\nconst ids = [];\nout = out.replace(/\\[delivered:([A-Za-z0-9_.-]+)\\]/g, (_, id) => {\n  if ((p.pending_ids || []).includes(id) && !ids.includes(id)) ids.push(id);\n  return '';\n});\nout = out.replace(/[ \\t]+\\n/g, '\\n').trim().slice(0, 4000) || '(no reply)';\nreturn [{ json: { reply: out, delivered_ids: ids, agent: p.name, version: p.version } }];"
+      }
+    },
+    {
+      "id": "9f032ed9-a52a-55d5-a736-20d31ab9d9e9",
+      "name": "Delivered marker?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1720,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.delivered_ids.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "268056a5-fb2a-5ae1-bb00-93530ba45ad3",
+      "name": "Split ids",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        100
+      ],
+      "parameters": {
+        "jsCode": "return $input.first().json.delivered_ids.map(id => ({ json: { id } }));"
+      }
+    },
+    {
+      "id": "8aa37ef4-6d97-5e5d-a66a-7734af3a060b",
+      "name": "Mark delivered",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://vault-svc:8080/pending/{{ $json.id }}/delivered",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({head: $('Normalise').first().json.head, session: $('Normalise').first().json.session_id}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "79063c3c-cc44-5c5a-b651-1b9f2c336814",
+      "name": "Log assistant turn",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2380,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/turns",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({agent: 'sol', head: $('Normalise').first().json.head, session: $('Normalise').first().json.session_id, role: 'assistant', text: $('Clean reply').first().json.reply}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "a306d2b7-5034-5c74-9f8f-77883768472c",
+      "name": "Return",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2600,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "r1",
+              "name": "output",
+              "type": "string",
+              "value": "={{ $('Clean reply').first().json.reply }}"
+            },
+            {
+              "id": "r2",
+              "name": "reply",
+              "type": "string",
+              "value": "={{ $('Clean reply').first().json.reply }}"
+            },
+            {
+              "id": "r3",
+              "name": "agent",
+              "type": "string",
+              "value": "={{ $('Clean reply').first().json.agent }}"
+            },
+            {
+              "id": "r4",
+              "name": "version",
+              "type": "number",
+              "value": "={{ $('Clean reply').first().json.version }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat page": {
+      "main": [
+        [
+          {
+            "node": "Normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise": {
+      "main": [
+        [
+          {
+            "node": "Load prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load prompt": {
+      "main": [
+        [
+          {
+            "node": "Log user turn",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log user turn": {
+      "main": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama orchestrator": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "search_notes": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "read_note": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "write_note": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "confirm_write": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "log_today": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "delegate": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent orchestrator (sol)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent orchestrator (sol)": {
+      "main": [
+        [
+          {
+            "node": "Clean reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean reply": {
+      "main": [
+        [
+          {
+            "node": "Delivered marker?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delivered marker?": {
+      "main": [
+        [
+          {
+            "node": "Split ids",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log assistant turn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split ids": {
+      "main": [
+        [
+          {
+            "node": "Mark delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark delivered": {
+      "main": [
+        [
+          {
+            "node": "Log assistant turn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log assistant turn": {
+      "main": [
+        [
+          {
+            "node": "Return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Phase 2c: prepare and verify the voice agent (voice-agent + coturn + ollama + speaches).
 # Idempotent: safe to re-run. Config comes from .env (see .env.example).
-# Order: ./scripts/setup-voice.sh FIRST (creates the TURN password + inbox; it stops at the
-#        health check if the stack is down), then
-#        docker compose --profile voice up -d --build
-# ...then re-run this script. Models must already be pulled (setup-ollama.sh / setup-speaches.sh).
+# What it does: generate the TURN password and the voice/job tokens into .env (only if absent),
+# build and start voice-agent + coturn (and what they depend on), wait for health, and check
+# the backends from inside voice-agent. Models must already be pulled (setup-ollama.sh /
+# setup-speaches.sh) and vault-svc set up (setup-vault-svc.sh); ./scripts/setup.sh does all in order.
 # Options: --webrtc-test   also run a real WebRTC handshake from the host through coturn.
 set -euo pipefail
 
@@ -29,31 +29,24 @@ ENV_FILE="$REPO_ROOT/.env"
 HOST="${BIND_ADDR:-127.0.0.1}"
 [ "$HOST" = "0.0.0.0" ] && HOST="127.0.0.1"
 PORT="${VOICE_AGENT_PORT:-7860}"
-INBOX="$VAULT_PATH/AI Inbox"
-UP_CMD="docker compose --profile voice up -d --build"
 
 # 1. TURN credentials (only when absent). Hex only, so it is safe inside the JSON ICE_SERVERS.
 set_env_if_empty TURN_USER voice >/dev/null || true
 if set_env_if_empty TURN_PASSWORD "$(openssl rand -hex 24)"; then
   log "Generated TURN_PASSWORD and saved it to .env."
-  warn "If coturn/voice-agent were already running, recreate them: $UP_CMD --force-recreate coturn voice-agent"
+  warn "If coturn/voice-agent were already running they are recreated below."
 else
   log "TURN_PASSWORD already set; left unchanged."
 fi
 
-# 2. Inbox folder (host side; compose never creates it)
-if [ -d "$INBOX" ]; then
-  log "Inbox exists: $INBOX"
-else
-  mkdir -p "$INBOX" || die "Could not create '$INBOX'. Check permissions on VAULT_PATH."
-  log "Created inbox folder: $INBOX"
-fi
+# 2. Tokens shared with vault-svc and n8n (only when absent; the first script to run wins)
+for t in VAULT_SVC_TOKEN_VOICE JOB_TOKEN; do
+  if set_env_if_empty "$t" "$(openssl rand -hex 24)"; then log "Generated $t."; fi
+done
 
-# 3. Health
-for svc in ollama speaches coturn voice-agent; do
-  if [ -z "$(dc ps -q --status running "$svc" 2>/dev/null || true)" ]; then
-    die "$svc is not running. Start the stack with:  $UP_CMD"
-  fi
+# 3. Start (no-op if running; recreates on config change) and wait for health
+dc --profile voice up -d --build >/dev/null || die "docker compose could not start the voice stack. Inspect: docker compose logs voice-agent coturn speaches"
+for svc in ollama speaches coturn vault-svc voice-agent; do
   log "Waiting for $svc to be healthy..."
   wait_healthy "$svc" "${VOICE_WAIT_TIMEOUT:-180}"
   log "$svc healthy."
@@ -73,7 +66,7 @@ errors = []
 ollama = os.environ["OLLAMA_BASE_URL"].rstrip("/")
 if ollama.endswith("/v1"):
     ollama = ollama[:-3]
-model = os.environ["OLLAMA_MODEL"]
+model = os.environ["LOCAL_MODEL"]
 try:
     print("ollama version:", json.loads(get(ollama + "/api/version"))["version"])
     names = {m["name"] for m in json.loads(get(ollama + "/api/tags"))["models"]}

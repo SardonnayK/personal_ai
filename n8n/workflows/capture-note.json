@@ -4,12 +4,14 @@
   "active": false,
   "nodes": [
     {
-      "id": "a1000000-0000-4000-8000-000000000001",
+      "id": "d79f36fa-e6c2-5b96-962e-6cf07371ad83",
       "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [0, 0],
-      "webhookId": "b2000000-0000-4000-8000-000000000001",
+      "position": [
+        0,
+        0
+      ],
       "parameters": {
         "httpMethod": "POST",
         "path": "capture-note",
@@ -18,25 +20,40 @@
         "options": {}
       },
       "credentials": {
-        "httpHeaderAuth": { "id": "capturetoken0001", "name": "Capture token" }
-      }
+        "httpHeaderAuth": {
+          "id": "capturetoken0001",
+          "name": "Capture token"
+        }
+      },
+      "webhookId": "b2000000-0000-4000-8000-000000000001"
     },
     {
-      "id": "a1000000-0000-4000-8000-000000000002",
+      "id": "cd2f9789-c5e3-5752-96aa-ba750b0ca230",
       "name": "Valid input?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [220, 0],
+      "position": [
+        220,
+        0
+      ],
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
           "combinator": "and",
           "conditions": [
             {
               "id": "c1",
               "leftValue": "={{ typeof $json.body.title === 'string' && $json.body.title.trim() !== '' && typeof $json.body.body === 'string' }}",
               "rightValue": "",
-              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
           ]
         },
@@ -44,25 +61,28 @@
       }
     },
     {
-      "id": "a1000000-0000-4000-8000-000000000003",
+      "id": "7a806fbd-bf82-59bd-9490-c873d25a27ca",
       "name": "Build note",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [440, -100],
+      "position": [
+        440,
+        -100
+      ],
       "parameters": {
         "assignments": {
           "assignments": [
             {
               "id": "s1",
-              "name": "fileName",
+              "name": "name",
               "type": "string",
-              "value": "={{ ($json.body.title.replace(/[^A-Za-z0-9 _-]+/g, '').trim().replace(/\\s+/g, '-').slice(0, 60).replace(/^-+|-+$/g, '') || 'untitled') + '-' + $now.toFormat('yyyyLLdd-HHmmss') + '.md' }}"
+              "value": "={{ ($json.body.title.replace(/[^A-Za-z0-9 _-]+/g, '').trim().replace(/\\s+/g, '-').slice(0, 60).replace(/^-+|-+$/g, '') || 'untitled') + '-' + $now.toFormat('yyyyLLdd-HHmmss') }}"
             },
             {
               "id": "s2",
-              "name": "content",
+              "name": "text",
               "type": "string",
-              "value": "={{ '---\\ncreated: ' + $now.toISO() + '\\nsource: n8n\\n---\\n\\n# ' + $json.body.title.replace(/\\s+/g, ' ').trim() + '\\n\\n' + $json.body.body + '\\n' }}"
+              "value": "={{ '# ' + $json.body.title.replace(/\\s+/g, ' ').trim() + '\\n\\n' + $json.body.body + '\\n' }}"
             }
           ]
         },
@@ -70,67 +90,208 @@
       }
     },
     {
-      "id": "a1000000-0000-4000-8000-000000000004",
-      "name": "To file",
-      "type": "n8n-nodes-base.convertToFile",
-      "typeVersion": 1.1,
-      "position": [660, -100],
+      "id": "97377b36-19f2-5e68-8161-d0564abab065",
+      "name": "Write note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -100
+      ],
       "parameters": {
-        "operation": "toText",
-        "sourceProperty": "content",
-        "binaryPropertyName": "data",
-        "options": { "fileName": "={{ $json.fileName }}" }
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/write_note",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Source",
+              "value": "n8n-webhook"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({path: $json.name, text: $json.text}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
       }
     },
     {
-      "id": "a1000000-0000-4000-8000-000000000005",
-      "name": "Write to AI Inbox",
-      "type": "n8n-nodes-base.readWriteFile",
-      "typeVersion": 1.1,
-      "position": [880, -100],
+      "id": "98aefb65-d918-5129-9cbd-a233ec71e710",
+      "name": "Written?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        -100
+      ],
       "parameters": {
-        "operation": "write",
-        "fileName": "={{ '/vault/AI Inbox/' + $('Build note').item.json.fileName }}",
-        "dataPropertyName": "data",
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.statusCode >= 200 && $json.statusCode < 300 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
         "options": {}
       }
     },
     {
-      "id": "a1000000-0000-4000-8000-000000000006",
+      "id": "ad90bccd-02a8-5963-b2a3-3dc681268840",
       "name": "Respond created",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [1100, -100],
+      "position": [
+        1100,
+        -200
+      ],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { \"path\": \"AI Inbox/\" + $('Build note').item.json.fileName } }}",
-        "options": { "responseCode": 201 }
+        "responseBody": "={{ JSON.stringify({ path: $json.body.path }) }}",
+        "options": {
+          "responseCode": 201
+        }
       }
     },
     {
-      "id": "a1000000-0000-4000-8000-000000000007",
+      "id": "2fa3a5ac-c4a1-5f3c-8ab7-246f9dc7c2d5",
+      "name": "Respond failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: ($json.body && $json.body.error) || 'vault-svc did not accept the note' }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    },
+    {
+      "id": "b3db329c-b5b0-5c0f-8f08-312c6f9ff1d6",
       "name": "Respond invalid",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [440, 120],
+      "position": [
+        440,
+        120
+      ],
       "parameters": {
         "respondWith": "json",
         "responseBody": "={{ { \"error\": \"expected JSON {\\\"title\\\": string, \\\"body\\\": string}\" } }}",
-        "options": { "responseCode": 400 }
+        "options": {
+          "responseCode": 400
+        }
       }
     }
   ],
   "connections": {
-    "Webhook": { "main": [[{ "node": "Valid input?", "type": "main", "index": 0 }]] },
-    "Valid input?": {
+    "Webhook": {
       "main": [
-        [{ "node": "Build note", "type": "main", "index": 0 }],
-        [{ "node": "Respond invalid", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Valid input?",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
-    "Build note": { "main": [[{ "node": "To file", "type": "main", "index": 0 }]] },
-    "To file": { "main": [[{ "node": "Write to AI Inbox", "type": "main", "index": 0 }]] },
-    "Write to AI Inbox": { "main": [[{ "node": "Respond created", "type": "main", "index": 0 }]] }
+    "Valid input?": {
+      "main": [
+        [
+          {
+            "node": "Build note",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build note": {
+      "main": [
+        [
+          {
+            "node": "Write note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write note": {
+      "main": [
+        [
+          {
+            "node": "Written?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Written?": {
+      "main": [
+        [
+          {
+            "node": "Respond created",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   },
-  "settings": { "executionOrder": "v1" }
+  "settings": {
+    "executionOrder": "v1"
+  }
 }

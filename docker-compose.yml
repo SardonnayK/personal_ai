@@ -1,11 +1,9 @@
-# Personal AI stack. Phase 1: core inference (Ollama) + Obsidian vault mount.
-# Later phases add services below; each head/service is gated by a profile so it
-# can be started/stopped without touching the core engine.
+# Personal AI stack: Ollama + vault-svc (core), voice (profile voice), n8n (profile automation).
 #
-#   docker compose up -d ollama          # Phase 1
-#   ./scripts/setup-ollama.sh            # verify GPU, pull models, smoke test
+#   ./scripts/setup.sh                   # the one entry point: scaffold, start, pull, wire, verify
 #
-# Host-specific values (vault path, ports, bind address) live in .env.
+# Only vault-svc mounts the vault (ADR-039). Everything else reaches notes through its API.
+# Host-specific values (vault path, ports, bind address) and all secrets live in .env.
 
 name: personal_ai
 
@@ -16,7 +14,7 @@ services:
   ollama:
     image: ollama/ollama:${OLLAMA_IMAGE_TAG:-0.40.19}   # pinned; bump deliberately
     restart: unless-stopped
-    # n8n_net: lets the (egress-less) n8n reach Ollama. See the Phase 3 comment.
+    # n8n_net: lets the (egress-less) n8n reach Ollama. See the n8n comment.
     networks: [agent_net, n8n_net]
     ports:
       # Host-side bind address. Default loopback only; never 0.0.0.0 by default.
@@ -25,7 +23,7 @@ services:
       OLLAMA_HOST: "0.0.0.0:11434"            # in-container listen; exposure is controlled by `ports` above
       # --- VRAM budget (8 GB shared with STT/TTS in Phase 2) ---
       OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-30m}"
-      OLLAMA_MAX_LOADED_MODELS: "${OLLAMA_MAX_LOADED_MODELS:-2}"   # chat model + embedding model
+      OLLAMA_MAX_LOADED_MODELS: "1"           # one resident local model (ADR-042); no embedding model
       OLLAMA_NUM_PARALLEL: "1"                # single user; more parallelism multiplies KV cache VRAM
       OLLAMA_FLASH_ATTENTION: "1"             # supported on Turing (cc 7.5); shrinks KV cache
       OLLAMA_KV_CACHE_TYPE: "${OLLAMA_KV_CACHE_TYPE:-q8_0}"        # needs flash attention
@@ -36,14 +34,6 @@ services:
       OLLAMA_NO_CLOUD: "1"
     volumes:
       - ollama_models:/root/.ollama
-      # Vault is read-only here: Ollama never needs to write notes. Writers
-      # (n8n, hermes, ...) mount it read-write in their own service.
-      - type: bind
-        source: ${VAULT_PATH:?Set VAULT_PATH in .env (absolute path to your Obsidian vault)}
-        target: /vault
-        read_only: true
-        bind:
-          create_host_path: false   # fail instead of silently creating an empty fake vault
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
@@ -61,6 +51,47 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # vault-svc (core): the ONLY container that mounts the vault (ADR-039). It owns zone
+  # policy, prompts, the conversation log and the pending-results queue; n8n and
+  # voice-agent call its HTTP API over vault_net (internal: no route to the internet).
+  # Only the three zones are mounted: the vault root and .obsidian never are.
+  # ---------------------------------------------------------------------------
+  vault-svc:
+    build: ./services/vault-svc
+    image: personal_ai/vault-svc:local
+    restart: unless-stopped
+    networks: [vault_net]          # no ports: reachable only from n8n and voice-agent
+    environment:
+      VAULT_PATH: "/srv/vault"       # not /vault: `compose config <svc>` of a dependent must show no /vault mount
+      VAULT_SVC_DATA: "/data"
+      SEARCH_BACKEND: "keyword"
+      TZ: "${TZ:-Africa/Johannesburg}"
+      # Generated into .env by setup-vault-svc.sh. Empty tokens are simply not accepted.
+      VAULT_SVC_TOKEN_N8N: "${VAULT_SVC_TOKEN_N8N:-}"
+      VAULT_SVC_TOKEN_VOICE: "${VAULT_SVC_TOKEN_VOICE:-}"
+      VAULT_SVC_TOKEN_CONSOLIDATE: "${VAULT_SVC_TOKEN_CONSOLIDATE:-}"
+    volumes:
+      - vault_svc_data:/data          # pending-results SQLite; survives re-creation
+      - type: bind
+        source: ${VAULT_PATH:?Set VAULT_PATH in .env (absolute path to your Obsidian vault)}/personal
+        target: /srv/vault/personal
+        bind: { create_host_path: false }   # fail rather than invent an empty fake vault
+      - type: bind
+        source: ${VAULT_PATH}/project
+        target: /srv/vault/project
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${VAULT_PATH}/machine
+        target: /srv/vault/machine
+        bind: { create_host_path: false }
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # healthcheck comes from the image (GET /health on 8080)
 
   # ---------------------------------------------------------------------------
   # Phase 2 (profile: voice): STT + TTS behind an OpenAI-compatible API
@@ -177,42 +208,33 @@ services:
     image: personal_ai/voice-agent:local
     profiles: ["voice"]
     restart: unless-stopped
-    networks: [agent_net]
+    networks: [agent_net, vault_net]   # vault_net: vault-svc and n8n (no egress there)
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${VOICE_AGENT_PORT:-7860}:7860"   # browser: http://localhost:7860/client/
     depends_on:
-      ollama:   { condition: service_healthy }
-      speaches: { condition: service_healthy }
-      coturn:   { condition: service_healthy }
+      ollama:    { condition: service_healthy }
+      speaches:  { condition: service_healthy }
+      coturn:    { condition: service_healthy }
+      vault-svc: { condition: service_healthy }
     environment:
       OLLAMA_BASE_URL: "http://ollama:11434"
-      OLLAMA_MODEL: "${OLLAMA_CHAT_MODEL:-hermes3:8b}"     # one knob, shared with setup-ollama.sh
+      LOCAL_MODEL: "${LOCAL_MODEL:-qwen3:8b}"              # one knob: voice, n8n and local subagents
+      VAULT_SVC_URL: "http://vault-svc:8080"
+      VAULT_SVC_TOKEN_VOICE: "${VAULT_SVC_TOKEN_VOICE:-}"  # generated into .env by setup-vault-svc.sh
+      N8N_RUN_SUBAGENT_URL: "http://n8n:5678/webhook/run-subagent"
+      JOB_TOKEN: "${JOB_TOKEN:-}"                          # X-Job-Token to n8n, and required on the nudge
+      VOICE_CALLBACK_BASE: "http://voice-agent:7860"
+      LULL_SECONDS: "${LULL_SECONDS:-6}"
+      TZ: "${TZ:-Africa/Johannesburg}"
       SPEACHES_BASE_URL: "http://speaches:8000/v1"
       STT_MODEL: "${SPEACHES_STT_MODEL:-Systran/faster-whisper-small}"
       TTS_MODEL: "${SPEACHES_TTS_MODEL:-speaches-ai/Kokoro-82M-v1.0-ONNX}"
       TTS_VOICE: "${SPEACHES_TTS_VOICE:-af_heart}"
       VOICE_PORT: "7860"
-      VAULT_DIR: "/vault"
-      VAULT_WRITE_SUBDIR: "AI Inbox"
       # TCP TURN (aiortc uses only the first TURN entry). Same list goes to the browser.
       ICE_SERVERS: '[{"urls":"turn:turn.localhost:3478?transport=tcp","username":"${TURN_USER:-voice}","credential":"${TURN_PASSWORD:-}"}]'
       ICE_TRANSPORT_POLICY: "relay"
       LOG_LEVEL: "${VOICE_LOG_LEVEL:-INFO}"
-    volumes:
-      # --- TEMPORARY vault access (to be replaced by an MCP server). Swap or delete
-      # exactly these two mounts (+ VAULT_DIR/VAULT_WRITE_SUBDIR above); nothing else uses them.
-      - type: bind
-        source: ${VAULT_PATH:?Set VAULT_PATH in .env (absolute path to your Obsidian vault)}
-        target: /vault
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${VAULT_PATH}/AI Inbox
-        target: /vault/AI Inbox
-        bind:
-          create_host_path: false   # setup-voice.sh creates it; fail rather than create strays
-      # --- end temporary vault access
     user: "10001:10001"
     read_only: true
     tmpfs: [/tmp]
@@ -228,31 +250,26 @@ services:
 
 
   # ---------------------------------------------------------------------------
-  # Phase 3 (profile: automation)  n8n
+  # n8n (profile: automation): the orchestrator, run-subagent and capture-note workflows,
+  # and the hosted chat page (the web head, behind basic auth).
   #
-  # Isolation design (default: n8n has NO internet egress):
-  #   n8n_net     `internal: true` network (no gateway => no route to the internet).
-  #               Holds n8n, n8n-proxy and ollama. n8n reaches http://ollama:11434 here.
-  #   agent_net   normal bridge. Only n8n-proxy and ollama are also on it; n8n is NOT.
-  # An internal network cannot publish host ports, so `n8n-proxy` (a tiny socat
-  # TCP forwarder, no logic) sits on both networks and is the ONLY thing publishing
-  # the UI/webhook port. n8n itself publishes nothing. Plain TCP forwarding keeps
-  # websockets/SSE working. Ollama joins n8n_net as a second network (it already has egress).
-  #
-  # Egress opt-in (the one toggle): N8N_NET_INTERNAL=false in .env, then
-  # `docker compose --profile automation up -d`. That makes n8n_net an ordinary
-  # bridge, giving n8n FULL outbound access (no per-host filtering). A Telegram-only
-  # allowlist (api.telegram.org) would need an egress proxy; not built.
-  #
-  # Vault: mounted read-only at /vault, with a nested read-write bind of only
-  # "AI Inbox" on top. The host folder must exist (scripts/setup-n8n.sh creates it);
-  # create_host_path:false stops compose from inventing a stray directory.
+  # Isolation (D9: no egress proxy, nothing needs the internet):
+  #   n8n_net     `internal: true` (no gateway). n8n, n8n-proxy and ollama.
+  #   vault_net   `internal: true`. n8n, vault-svc and voice-agent.
+  # n8n is on internal networks only, so it has NO route to the internet. It reaches
+  # ollama, vault-svc and voice-agent. An internal network cannot publish host ports,
+  # so `n8n-proxy` (a tiny socat TCP forwarder, no logic) sits on n8n_net and agent_net
+  # and is the ONLY thing publishing the UI/webhook/chat port. Kept from before: plain TCP
+  # forwarding keeps websockets/SSE working and the proxy adds no logic to attack.
+  # n8n has no vault mount: notes are reached only through vault-svc.
   # ---------------------------------------------------------------------------
   n8n:
     image: docker.n8n.io/n8nio/n8n:${N8N_IMAGE_TAG:-3.4.2}   # pinned; bump deliberately
     profiles: ["automation"]
     restart: unless-stopped
-    networks: [n8n_net]          # deliberately not agent_net (that one has egress)
+    networks: [n8n_net, vault_net]   # both internal; deliberately not agent_net (has egress)
+    depends_on:
+      vault-svc: { condition: service_healthy }
     # No `ports`: published by n8n-proxy. Refuse to start without a persistent key so
     # n8n never auto-generates one that a later .env key would then mismatch.
     entrypoint:
@@ -264,6 +281,9 @@ services:
       WEBHOOK_URL: "http://localhost:${N8N_PORT:-5678}/"
       # --- Offline / privacy flags (names verified against the 3.4.2 image) ---
       N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_DIAGNOSTICS_CONFIG_FRONTEND: ""
+      N8N_DIAGNOSTICS_CONFIG_BACKEND: ""
+      EXTERNAL_FRONTEND_HOOKS_URLS: ""
       N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
       N8N_VERSION_NOTIFICATIONS_WHATS_NEW_ENABLED: "false"
       N8N_TEMPLATES_ENABLED: "false"
@@ -275,24 +295,13 @@ services:
       N8N_COMMUNITY_PACKAGES_ENABLED: "false"
       N8N_VERIFIED_PACKAGES_ENABLED: "false"
       N8N_LICENSE_AUTO_RENEW_ENABLED: "false"
-      # Read/Write Files nodes may only touch the inbox (default would be ~/.n8n-files).
-      N8N_RESTRICT_FILE_ACCESS_TO: "/vault/AI Inbox"
+      # Execution data holds vault text: keep a week, then prune.
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
       GENERIC_TIMEZONE: "${TZ:-Africa/Johannesburg}"   # schedule/cron nodes
       TZ: "${TZ:-Africa/Johannesburg}"
     volumes:
       - n8n_data:/home/node/.n8n
-      - ./n8n/workflows:/workflows:ro      # starter workflows, imported by setup-n8n.sh
-      - type: bind
-        source: ${VAULT_PATH:?Set VAULT_PATH in .env (absolute path to your Obsidian vault)}
-        target: /vault
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${VAULT_PATH}/AI Inbox
-        target: /vault/AI Inbox
-        bind:
-          create_host_path: false   # setup-n8n.sh creates it; fail rather than create strays
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
@@ -320,25 +329,22 @@ services:
     depends_on:
       n8n: { condition: service_healthy }
 
-  # Phase 4 (profile: hermes)      hermes-agent
-  # Phase 4 (profile: dsh)         dsh
-  # Add each service here with `profiles: ["<name>"]`, `networks: [agent_net]`,
-  # and, for anything that writes notes, the vault mounted read-write:
-  #   - ${VAULT_PATH}:/vault
-  # ---------------------------------------------------------------------------
-
 networks:
   # Shared service network. Deliberately NOT `internal: true`: Ollama needs
   # egress to pull models and an internal network cannot publish host ports.
   agent_net:
     name: agent_net
-  # Isolated network for n8n (see the n8n service). Internal (no egress) unless
-  # N8N_NET_INTERNAL=false.
+  # No internet: n8n, n8n-proxy and ollama (so n8n reaches the model).
   n8n_net:
     name: n8n_net
-    internal: ${N8N_NET_INTERNAL:-true}
+    internal: true
+  # No internet: vault-svc, n8n and voice-agent (vault API, and n8n <-> voice calls).
+  vault_net:
+    name: vault_net
+    internal: true
 
 volumes:
   ollama_models:
   speaches_cache:
   n8n_data:
+  vault_svc_data:

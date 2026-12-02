@@ -1,0 +1,1827 @@
+{
+  "id": "runsubagent0001",
+  "name": "run-subagent",
+  "active": false,
+  "nodes": [
+    {
+      "id": "3c52d0c8-b3d5-5e66-9a18-56a64e1146f9",
+      "name": "Execute trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "agent",
+              "type": "string"
+            },
+            {
+              "name": "task",
+              "type": "string"
+            },
+            {
+              "name": "edit_paths",
+              "type": "string"
+            },
+            {
+              "name": "caller",
+              "type": "string"
+            },
+            {
+              "name": "session_id",
+              "type": "string"
+            },
+            {
+              "name": "turn_id",
+              "type": "string"
+            },
+            {
+              "name": "mode",
+              "type": "string"
+            },
+            {
+              "name": "job_id",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5a1a73b2-66f0-592e-ada1-91db56a1915a",
+      "name": "Webhook run-subagent",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-subagent",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "jobtoken00000001",
+          "name": "Job token"
+        }
+      },
+      "webhookId": "b3000000-0000-4000-8000-000000000002"
+    },
+    {
+      "id": "1810c0ed-2291-5601-9bf1-32ae1ef82e26",
+      "name": "Normalise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Merge the triggers into one shape (contract: run-subagent.md section 1).\nconst it = $input.first().json;\nconst viaWebhook = !!(it.body && typeof it.body === 'object' && it.headers !== undefined);\nconst b = viaWebhook ? it.body : it;\nconst s = v => String(v ?? '').replace(/\\u0000/g, '').trim();\nconst jobRaw = s(b.job_id);\nconst job_id = /^[A-Za-z0-9_.-]{1,64}$/.test(jobRaw) ? jobRaw : 'j-' + $execution.id;\nconst callers = ['voice', 'chat', 'telegram', 'schedule'];\nconst caller = callers.includes(b.caller) ? b.caller : (viaWebhook ? 'voice' : 'chat');\nlet ep = Array.isArray(b.edit_paths) ? b.edit_paths : String(b.edit_paths ?? '').split(',');\nep = ep.map(s).filter(Boolean).slice(0, 5);\nconst cb = s(b.callback_url);   // SSRF guard: only the voice-agent's job endpoint\nreturn [{ json: {\n  job_id, caller, source: caller, via: viaWebhook ? 'webhook' : 'execute',\n  agent: s(b.agent).toLowerCase(),\n  task: s(b.task).slice(0, 2000),\n  session_id: s(b.session_id).replace(/[^A-Za-z0-9:_.-]/g, '-').slice(0, 80) || 'api',\n  turn_id: s(b.turn_id).slice(0, 64),\n  edit_paths: ep,\n  callback_url: cb.startsWith('http://voice-agent:7860/internal/jobs/') ? cb : '',\n  mode: viaWebhook ? (b.mode === 'sync' ? 'sync' : 'async') : 'sync',\n} }];"
+      }
+    },
+    {
+      "id": "844f5b6a-c232-540a-b93d-d33c604b4147",
+      "name": "Async webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('Normalise').first().json.via === 'webhook' && $('Normalise').first().json.mode === 'async' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ad12c47e-e709-5ffb-be8a-73fab7537c83",
+      "name": "Respond 202",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        700,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ job_id: $('Normalise').first().json.job_id }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "ad38ac53-f7e2-59c1-bb8d-47ada6ac876e",
+      "name": "Load definition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        100
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=http://vault-svc:8080/agents/{{ encodeURIComponent($('Normalise').first().json.agent || '-') }}/prompt",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "instance",
+              "value": "subagent"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "24e3b7ed-8678-5d7a-9dc1-db51b668947a",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.statusCode === 200 && $json.body?.role === 'subagent' && $json.body?.enabled === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "69c1dd99-d879-50e2-9bb9-bf5b8c974e72",
+      "name": "Error result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        560
+      ],
+      "parameters": {
+        "jsCode": "// Definition not usable, or no route: one error shape (contract section 3).\nconst j = $input.first().json;\nlet err;\nif (j.route !== undefined && j.statusCode === undefined) {\n  err = { code: 'route_unavailable', message: `No route for '${j.route}'.` };\n} else if (j.statusCode === 200) {\n  const d = j.body;\n  err = d.role !== 'subagent'\n    ? { code: 'not_subagent', message: `'${d.name}' is the orchestrator.` }\n    : { code: 'agent_disabled', message: `Agent '${d.name}' is disabled.` };\n} else if (j.body && j.body.error) {\n  err = { code: j.body.error.code, message: j.body.error.message, details: j.body.error.details };\n} else {\n  err = { code: 'internal', message: (j.error && j.error.message) || 'could not load the agent definition' };\n}\nreturn [{ json: { __error: err } }];"
+      }
+    },
+    {
+      "id": "13f60419-018e-50bf-99f6-eeb1be128e8d",
+      "name": "Resolve route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// D3/D7: no cloud provider is configured, so cloud and auto routes fall back to local.\n// Flip CLOUD_ENABLED only after adding cloud agent nodes and credentials (untested route).\nconst CLOUD_ENABLED = false;\nconst n = $('Normalise').first().json;\nconst d = $input.first().json.body;\nconst model = (d.model_hint === 'local' || !CLOUD_ENABLED) ? 'local' : 'cloud';\nreturn [{ json: { ...n,\n  agent: d.name, version: d.version, system_message: d.system_message,\n  tool_profile: d.tool_profile, max_iterations: d.max_iterations, model_hint: d.model_hint,\n  route: d.tool_profile + ':' + model, fallback: d.model_hint !== 'local' && !CLOUD_ENABLED } }];"
+      }
+    },
+    {
+      "id": "eb476543-aed1-5aa3-a56b-e6d2c10fc3cb",
+      "name": "Needs grant?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1580,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.tool_profile === 'writer' && $json.edit_paths.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1ef0d458-ae46-57aa-b816-37aef1ba2b05",
+      "name": "Create grant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/grants",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({agent: $json.agent, job_id: $json.job_id, session_id: $json.session_id, turn_id: $json.turn_id, paths: $json.edit_paths}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "c67add6f-93f6-5585-ba6b-838d522a1432",
+      "name": "Grant result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// D2 grant flow: a denied grant never fails the job; it runs without edit rights.\nconst base = $('Resolve route').first().json;\nconst j = $input.first().json;\nlet grant;\nif (j.statusCode === undefined) {\n  grant = { status: (base.tool_profile === 'reader' && base.edit_paths.length) ? 'ignored' : 'none' };\n} else if (j.statusCode === 200 || j.statusCode === 201) {\n  grant = { status: 'granted', grant_id: j.body.grant_id, paths: j.body.paths };\n} else {\n  grant = { status: 'denied', detail: (j.body && j.body.error && j.body.error.message) || ('grant failed: ' + j.statusCode) };\n}\nreturn [{ json: { ...base, grant, grant_id: grant.grant_id || '' } }];"
+      }
+    },
+    {
+      "id": "b3ad0512-82e4-5e52-a856-dd36e1085cc0",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2240,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r-reader:local",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "reader:local",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reader:local"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r-reader:cloud",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "reader:cloud",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reader:cloud"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r-writer:local",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "writer:local",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "writer:local"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r-writer:cloud",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "writer:cloud",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "writer:cloud"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "id": "67a4fb9a-6262-5be2-aba4-da90f89e7bf8",
+      "name": "Agent reader",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        2480,
+        -100
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ 'Task (job ' + $('Grant result').first().json.job_id + '): ' + $('Grant result').first().json.task }}",
+        "options": {
+          "systemMessage": "={{ $('Grant result').first().json.system_message }}",
+          "maxIterations": "={{ $('Grant result').first().json.max_iterations || 5 }}",
+          "returnIntermediateSteps": false
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "0e66b1ea-02b2-572a-afe3-eac9f8630294",
+      "name": "Agent writer",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        2480,
+        200
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ 'Task (job ' + $('Grant result').first().json.job_id + '): ' + $('Grant result').first().json.task }}",
+        "options": {
+          "systemMessage": "={{ $('Grant result').first().json.system_message }}",
+          "maxIterations": "={{ $('Grant result').first().json.max_iterations || 5 }}",
+          "returnIntermediateSteps": false
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "3db0dc55-a7db-5c63-bd9c-25c11d5d1fa1",
+      "name": "Ollama reader",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        2480,
+        20
+      ],
+      "parameters": {
+        "model": "__LOCAL_MODEL__",
+        "options": {
+          "temperature": 0,
+          "numCtx": 8192,
+          "keepAlive": "30m",
+          "think": false
+        }
+      },
+      "credentials": {
+        "ollamaApi": {
+          "id": "ollamalocal00001",
+          "name": "Ollama local"
+        }
+      }
+    },
+    {
+      "id": "4dcebe94-a2ad-546f-b1e4-7057a4a5d9ae",
+      "name": "Ollama writer",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        2480,
+        320
+      ],
+      "parameters": {
+        "model": "__LOCAL_MODEL__",
+        "options": {
+          "temperature": 0,
+          "numCtx": 8192,
+          "keepAlive": "30m",
+          "think": false
+        }
+      },
+      "credentials": {
+        "ollamaApi": {
+          "id": "ollamalocal00001",
+          "name": "Ollama local"
+        }
+      }
+    },
+    {
+      "id": "e2bb8b5d-9c2b-50df-9bbf-5218199c082e",
+      "name": "search_notes",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        420
+      ],
+      "parameters": {
+        "toolDescription": "Search the vault. Returns ranked paths with snippets.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/search_notes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "={{ $('Grant result').first().json.agent }}"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Grant result').first().json.session_id }}"
+            },
+            {
+              "name": "X-Job",
+              "value": "={{ $('Grant result').first().json.job_id }}"
+            },
+            {
+              "name": "X-Source",
+              "value": "={{ $('Grant result').first().json.source }}"
+            },
+            {
+              "name": "X-Grant",
+              "value": "={{ $('Grant result').first().json.grant_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $fromAI('query', 'search words or topic', 'string') }}"
+            },
+            {
+              "name": "area",
+              "value": "={{ $fromAI('area', 'optional: personal, project or machine; empty for all', 'string', '') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "1db19095-26f9-50b6-aa32-19ac9d748e08",
+      "name": "read_note",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        540
+      ],
+      "parameters": {
+        "toolDescription": "Read one note by path (capped at 4000 characters).",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/read_note",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "={{ $('Grant result').first().json.agent }}"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Grant result').first().json.session_id }}"
+            },
+            {
+              "name": "X-Job",
+              "value": "={{ $('Grant result').first().json.job_id }}"
+            },
+            {
+              "name": "X-Source",
+              "value": "={{ $('Grant result').first().json.source }}"
+            },
+            {
+              "name": "X-Grant",
+              "value": "={{ $('Grant result').first().json.grant_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "path",
+              "value": "={{ $fromAI('path', 'note path, e.g. personal/inbox/x.md', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5a3a287a-7cd4-5658-aab8-2af8f0d947bf",
+      "name": "list_notes",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        660
+      ],
+      "parameters": {
+        "toolDescription": "List notes in a folder.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/list_notes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "={{ $('Grant result').first().json.agent }}"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Grant result').first().json.session_id }}"
+            },
+            {
+              "name": "X-Job",
+              "value": "={{ $('Grant result').first().json.job_id }}"
+            },
+            {
+              "name": "X-Source",
+              "value": "={{ $('Grant result').first().json.source }}"
+            },
+            {
+              "name": "X-Grant",
+              "value": "={{ $('Grant result').first().json.grant_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "folder",
+              "value": "={{ $fromAI('folder', 'folder path, e.g. personal/inbox; empty for top level', 'string', '') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "433b9ca6-4bfe-5f1a-a59b-8959206ce36b",
+      "name": "write_note",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        780
+      ],
+      "parameters": {
+        "toolDescription": "Create a note or append to one this job or this agent owns. Editing an existing personal note needs the job's write grant (X-Grant); otherwise write a suggestion note to personal/inbox.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/write_note",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "={{ $('Grant result').first().json.agent }}"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Grant result').first().json.session_id }}"
+            },
+            {
+              "name": "X-Job",
+              "value": "={{ $('Grant result').first().json.job_id }}"
+            },
+            {
+              "name": "X-Source",
+              "value": "={{ $('Grant result').first().json.source }}"
+            },
+            {
+              "name": "X-Grant",
+              "value": "={{ $('Grant result').first().json.grant_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "path",
+              "value": "={{ $fromAI('path', 'note path, or a bare name for a new inbox note', 'string') }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $fromAI('text', 'the text to write', 'string') }}"
+            },
+            {
+              "name": "mode",
+              "value": "={{ $fromAI('mode', 'append (default) or replace; replace only on a granted path', 'string', 'append') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "586e1359-fae3-524b-9e4a-2fa39eb36ea2",
+      "name": "log_today",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        900
+      ],
+      "parameters": {
+        "toolDescription": "Append one line to today's daily note.",
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/log_today",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "={{ $('Grant result').first().json.agent }}"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Grant result').first().json.session_id }}"
+            },
+            {
+              "name": "X-Job",
+              "value": "={{ $('Grant result').first().json.job_id }}"
+            },
+            {
+              "name": "X-Source",
+              "value": "={{ $('Grant result').first().json.source }}"
+            },
+            {
+              "name": "X-Grant",
+              "value": "={{ $('Grant result').first().json.grant_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $fromAI('text', 'one line for the daily note of today', 'string') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "e7d8be85-8a1b-5f61-a3de-1c4802098a15",
+      "name": "Shape result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3040,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// One result object (contract section 2) from an agent run or an error result.\nlet ctx;\ntry { ctx = $('Grant result').first().json; } catch (e) { ctx = $('Normalise').first().json; }\nconst j = $input.first().json;\nconst base = { agent: ctx.agent, version: ctx.version ?? null, job_id: ctx.job_id, caller: ctx.caller, source: ctx.source,\n  session_id: ctx.session_id, task: ctx.task, mode: ctx.mode, via: ctx.via, callback_url: ctx.callback_url,\n  route: ctx.route || '', fallback: !!ctx.fallback, grant: ctx.grant || { status: 'none' },\n  grant_id: ctx.grant_id || '' };\nconst fail = err => [{ json: { ...base, status: 'error', summary: '', text: '', path: null, long: false, error: err } }];\nif (j.__error) return fail(j.__error);\nlet raw = typeof j.output === 'string' ? j.output : '';\nraw = raw.replace(/<think>[\\s\\S]*?<\\/think>/gi, '').replace(/<think>[\\s\\S]*$/i, '').trim();\nif (!raw) {\n  const m = j.error ? (typeof j.error === 'string' ? j.error : (j.error.message || 'model call failed')) : 'the model returned no output';\n  return fail({ code: 'model_error', message: m });\n}\nconst sm = [...raw.matchAll(/SUMMARY:\\s*([^\\n]+)/gi)].pop();\nconst plain = raw.replace(/[#*_`>\\[\\]]/g, '').replace(/\\s+/g, ' ').trim();\nreturn [{ json: { ...base, status: 'done', summary: (sm ? sm[1].trim() : plain.slice(0, 280)).slice(0, 1000),\n  text: raw.slice(0, 4000), path: null, long: raw.length > 1500, error: null } }];"
+      }
+    },
+    {
+      "id": "7136efb3-15fc-50e8-a848-d7e2e79b1ab7",
+      "name": "Long?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3260,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.long === true && $json.status === 'done' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6ae3dec4-e02e-581e-a8bc-06a9867665f7",
+      "name": "Write report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3480,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/reports",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({agent: $json.agent, agent_version: $json.version, job: $json.job_id, source: $json.source, title: $json.task.slice(0, 60), text: $json.text}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "f0476429-fd08-5099-a1fa-bdd7a7a04204",
+      "name": "Report path",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3700,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Attach the report path, then prepare the log lines (contract section 4).\nconst base = $('Shape result').first().json;\nconst j = $input.first().json;\nlet P = base;\nif (j.statusCode !== undefined && j.statusCode >= 200 && j.statusCode < 300 && j.body && j.body.path) P = { ...base, path: j.body.path };\nconst t80 = P.task.length > 80 ? P.task.slice(0, 80) + '…' : P.task;\nconst done = P.status === 'done';\nconst sel = done ? `${t80} → done${P.path ? ' [[' + P.path + ']]' : ''}` : `${t80} → error: ${P.error.code}`;\nconst known = done || !['agent_not_found', 'agent_invalid', 'agent_disabled', 'not_subagent'].includes(P.error.code);\nreturn [{ json: { ...P,\n  log_agent: known ? P.agent : 'sol',\n  log_text: (known ? '' : P.agent + ': ') + sel,\n  journal_text: done ? (P.summary || 'done') : 'error: ' + P.error.code,\n  job_text: done ? `${P.agent}: ${P.summary}` : `${P.agent}: error: ${P.error.message}` } }];"
+      }
+    },
+    {
+      "id": "16835999-2dd5-5655-ac21-90073671e121",
+      "name": "Grant to revoke?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3920,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$json.grant_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3b4a5c1e-ff44-56ce-8149-68231b7802f2",
+      "name": "Revoke grant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4140,
+        0
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "=http://vault-svc:8080/grants/{{ $('Report path').first().json.grant_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "061eece3-4c7e-5952-835f-e5f1c06f4238",
+      "name": "Log daily",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4360,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/log_today",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "={{ $('Report path').first().json.log_agent }}"
+            },
+            {
+              "name": "X-Source",
+              "value": "={{ $('Report path').first().json.source }}"
+            },
+            {
+              "name": "X-Job",
+              "value": "={{ $('Report path').first().json.job_id }}"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Report path').first().json.session_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({text: $('Report path').first().json.log_text}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "b153d663-bc2d-553d-b094-a662d7b68189",
+      "name": "Log journal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4580,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://vault-svc:8080/agents/{{ encodeURIComponent($('Report path').first().json.agent || '-') }}/journal",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({text: $('Report path').first().json.journal_text, job: $('Report path').first().json.job_id, path: $('Report path').first().json.path || undefined}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "548cdf49-a07c-52dd-8621-4e57618f4719",
+      "name": "Log job turn",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4800,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/turns",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({agent: 'sol', head: 'job', session: $('Report path').first().json.session_id, role: 'job', text: $('Report path').first().json.job_text.slice(0, 1000), job: $('Report path').first().json.job_id, path: $('Report path').first().json.path || undefined}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "cce6130d-52c6-5171-bf8d-1a8a3a2c17a3",
+      "name": "Async job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5020,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('Report path').first().json.mode === 'async' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ddc5af1a-4e4f-5855-91ec-9fca11fd405b",
+      "name": "Enqueue pending",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5240,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/pending",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({job_id: $('Report path').first().json.job_id, agent: $('Report path').first().json.log_agent, version: $('Report path').first().json.version, task: $('Report path').first().json.task.slice(0, 200), status: $('Report path').first().json.status, summary: ($('Report path').first().json.status === 'done' ? $('Report path').first().json.summary : $('Report path').first().json.error.message).slice(0, 1000), path: $('Report path').first().json.path, caller: $('Report path').first().json.source, session_id: $('Report path').first().json.session_id}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "5b585fbf-ac54-5a58-9100-3cdb11c38121",
+      "name": "Has callback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5460,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$('Report path').first().json.callback_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "70add56b-876d-505c-b0a5-ef08848ebd6d",
+      "name": "Nudge voice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5680,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Report path').first().json.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({job_id: $('Report path').first().json.job_id, agent: $('Report path').first().json.agent, status: $('Report path').first().json.status}) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "jobtoken00000001",
+          "name": "Job token"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "c9b27adb-9d93-519a-8745-777accfebcb7",
+      "name": "Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5900,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// The contract's result object; the sync return value and the webhook sync body.\nconst P = $('Report path').first().json;\nreturn [{ json: { status: P.status, agent: P.agent, version: P.version, job_id: P.job_id, caller: P.caller,\n  session_id: P.session_id, summary: P.summary, text: P.text, path: P.path, route: P.route,\n  fallback: P.fallback, grant: P.grant, error: P.error,\n  via: P.via, mode: P.mode } }];"
+      }
+    },
+    {
+      "id": "791c0a6e-7b5e-5e9e-a402-d2c058cafe4a",
+      "name": "Sync webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6120,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.via === 'webhook' && $json.mode === 'sync' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "56e0673d-ce7c-5d15-a89d-bc7761f308f6",
+      "name": "Respond sync",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        6340,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "13929626-0886-5900-913c-cae7eba3946e",
+      "name": "Return result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6340,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return $input.all();"
+      }
+    }
+  ],
+  "connections": {
+    "Execute trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook run-subagent": {
+      "main": [
+        [
+          {
+            "node": "Normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise": {
+      "main": [
+        [
+          {
+            "node": "Async webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Async webhook?": {
+      "main": [
+        [
+          {
+            "node": "Respond 202",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load definition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 202": {
+      "main": [
+        [
+          {
+            "node": "Load definition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load definition": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Resolve route",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve route": {
+      "main": [
+        [
+          {
+            "node": "Needs grant?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs grant?": {
+      "main": [
+        [
+          {
+            "node": "Create grant",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Grant result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create grant": {
+      "main": [
+        [
+          {
+            "node": "Grant result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Grant result": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent reader",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent writer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent writer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama reader": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama writer": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent writer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "search_notes": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "ai_tool",
+            "index": 0
+          },
+          {
+            "node": "Agent writer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "read_note": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "ai_tool",
+            "index": 0
+          },
+          {
+            "node": "Agent writer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "list_notes": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent reader",
+            "type": "ai_tool",
+            "index": 0
+          },
+          {
+            "node": "Agent writer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "write_note": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent writer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "log_today": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent writer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent reader": {
+      "main": [
+        [
+          {
+            "node": "Shape result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent writer": {
+      "main": [
+        [
+          {
+            "node": "Shape result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error result": {
+      "main": [
+        [
+          {
+            "node": "Shape result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape result": {
+      "main": [
+        [
+          {
+            "node": "Long?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Long?": {
+      "main": [
+        [
+          {
+            "node": "Write report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report path",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write report": {
+      "main": [
+        [
+          {
+            "node": "Report path",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report path": {
+      "main": [
+        [
+          {
+            "node": "Grant to revoke?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Grant to revoke?": {
+      "main": [
+        [
+          {
+            "node": "Revoke grant",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log daily",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke grant": {
+      "main": [
+        [
+          {
+            "node": "Log daily",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log daily": {
+      "main": [
+        [
+          {
+            "node": "Log journal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log journal": {
+      "main": [
+        [
+          {
+            "node": "Log job turn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log job turn": {
+      "main": [
+        [
+          {
+            "node": "Async job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Async job?": {
+      "main": [
+        [
+          {
+            "node": "Enqueue pending",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enqueue pending": {
+      "main": [
+        [
+          {
+            "node": "Has callback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has callback?": {
+      "main": [
+        [
+          {
+            "node": "Nudge voice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nudge voice": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result": {
+      "main": [
+        [
+          {
+            "node": "Sync webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync webhook?": {
+      "main": [
+        [
+          {
+            "node": "Respond sync",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
