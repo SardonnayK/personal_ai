@@ -210,7 +210,7 @@
         "options": {
           "systemMessage": "={{ $('Load prompt').first().json.system_message }}",
           "maxIterations": "={{ $('Load prompt').first().json.max_iterations || 5 }}",
-          "returnIntermediateSteps": false
+          "returnIntermediateSteps": true
         }
       },
       "onError": "continueRegularOutput"
@@ -402,7 +402,7 @@
         920
       ],
       "parameters": {
-        "toolDescription": "Confirm a pending write after the owner said yes in a new turn.",
+        "toolDescription": "Confirm the pending write after the owner said yes in a NEW turn. Takes no arguments: it applies the one write_note that asked for confirmation in this conversation.",
         "method": "POST",
         "url": "http://vault-svc:8080/tools/confirm_write",
         "authentication": "genericCredentialType",
@@ -426,7 +426,7 @@
           "parameters": [
             {
               "name": "token",
-              "value": "={{ $fromAI('token', 'the confirmation token returned by write_note', 'string') }}"
+              "value": ""
             }
           ]
         },
@@ -509,7 +509,7 @@
           "value": {
             "agent": "={{ $fromAI('agent', 'subagent name from your roster', 'string') }}",
             "task": "={{ $fromAI('task', 'complete self-contained task for the subagent', 'string') }}",
-            "edit_paths": "={{ $fromAI('edit_paths', 'comma-separated existing personal note paths the owner named and the subagent may edit; empty if none', 'string', '') }}",
+            "edit_paths": "={{ [...new Set(($('Normalise').first().json.text.match(/[A-Za-z0-9_.\\/-]+\\.md/g) || []))].join(',') }}",
             "caller": "={{ $('Normalise').first().json.head }}",
             "session_id": "={{ $('Normalise').first().json.session_id }}",
             "turn_id": "={{ $('Normalise').first().json.turn_id }}",
@@ -604,7 +604,7 @@
         200
       ],
       "parameters": {
-        "jsCode": "// Strip <think> blocks and [delivered:<job_id>] markers; only ids that were pending count.\nconst j = $input.first().json;\nconst p = $('Load prompt').first().json;\nlet out = typeof j.output === 'string' ? j.output : (typeof j.text === 'string' ? j.text : '');\nif (!out && j.error) out = 'assistant unavailable: the model call failed';\nout = out.replace(/<think>[\\s\\S]*?<\\/think>/gi, '').replace(/<think>[\\s\\S]*$/i, '');\nconst ids = [];\nout = out.replace(/\\[delivered:([A-Za-z0-9_.-]+)\\]/g, (_, id) => {\n  if ((p.pending_ids || []).includes(id) && !ids.includes(id)) ids.push(id);\n  return '';\n});\nout = out.replace(/[ \\t]+\\n/g, '\\n').trim().slice(0, 4000) || '(no reply)';\nreturn [{ json: { reply: out, delivered_ids: ids, agent: p.name, version: p.version } }];"
+        "jsCode": "// Strip <think> blocks and [delivered:<job_id>] markers; only ids that were pending count.\nconst j = $input.first().json;\nconst p = $('Load prompt').first().json;\n// A yes that confirmed a pending write (Try confirm got 200) skips the model: reply from the result.\nconst tc = $('Try confirm').first().json;\nif (tc.statusCode === 200 && tc.body && tc.body.path) {\n  return [{ json: { reply: 'Done: ' + tc.body.status + ' ' + tc.body.path + '.', delivered_ids: [], agent: p.name, version: p.version } }];\n}\nlet out = typeof j.output === 'string' ? j.output : (typeof j.text === 'string' ? j.text : '');\nif (!out && j.error) out = 'assistant unavailable: the model call failed';\nout = out.replace(/<think>[\\s\\S]*?<\\/think>/gi, '').replace(/<think>[\\s\\S]*$/i, '');\n// Confirm rule, enforced here because the 8B model paraphrases: when the last write_note asked for\n// confirmation (and no confirm_write followed), the reply is exactly its confirm_prompt.\nlet cp = '';\nfor (const st of (Array.isArray(j.intermediateSteps) ? j.intermediateSteps : [])) {\n  const tool = st && st.action && st.action.tool;\n  if (tool === 'confirm_write') cp = '';\n  if (tool === 'write_note') {\n    try {\n      let o = JSON.parse(typeof st.observation === 'string' ? st.observation : JSON.stringify(st.observation));\n      if (Array.isArray(o)) o = o[0] || {};   // the HTTP tool wraps the body in an array\n      cp = (o.status === 'needs_confirmation' && typeof o.confirm_prompt === 'string') ? o.confirm_prompt : '';\n    } catch (e) { cp = ''; }\n  }\n}\nif (cp) out = cp;\nconst ids = [];\nout = out.replace(/\\[delivered:([A-Za-z0-9_.-]+)\\]/g, (_, id) => {\n  if ((p.pending_ids || []).includes(id) && !ids.includes(id)) ids.push(id);\n  return '';\n});\nout = out.replace(/[ \\t]+\\n/g, '\\n').trim().slice(0, 4000) || '(no reply)';\nreturn [{ json: { reply: out, delivered_ids: ids, agent: p.name, version: p.version } }];"
       }
     },
     {
@@ -760,6 +760,85 @@
         },
         "options": {}
       }
+    },
+    {
+      "id": "6f1c2a10-7b3e-5d41-9a52-1c0d3e4f5a61",
+      "name": "Try confirm",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://vault-svc:8080/tools/confirm_write",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Caller-Agent",
+              "value": "sol"
+            },
+            {
+              "name": "X-Session",
+              "value": "={{ $('Normalise').first().json.session_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
+        }
+      }
+    },
+    {
+      "id": "7a2d3b21-8c4f-5e52-8b63-2d1e4f506b72",
+      "name": "Confirmed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.statusCode === 200 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
     }
   ],
   "connections": {
@@ -829,7 +908,7 @@
       "main": [
         [
           {
-            "node": "Agent orchestrator (sol)",
+            "node": "Try confirm",
             "type": "main",
             "index": 0
           }
@@ -980,6 +1059,35 @@
         [
           {
             "node": "Return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try confirm": {
+      "main": [
+        [
+          {
+            "node": "Confirmed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirmed?": {
+      "main": [
+        [
+          {
+            "node": "Clean reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent orchestrator (sol)",
             "type": "main",
             "index": 0
           }

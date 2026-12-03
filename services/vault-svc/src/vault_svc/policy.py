@@ -48,6 +48,13 @@ def _check_component(part: str) -> None:
         raise VaultError("invalid_request", "Reserved or control characters in a path component.")
     if part.endswith((".", " ")):
         raise VaultError("invalid_request", "A component may not end with a dot or space.")
+    for c in part:  # look-alikes (long s, dotless i, Kelvin sign, fullwidth): policy folds them to
+        # ASCII but the filesystem keeps them distinct, so a path could split policy from disk
+        if ord(c) > 127 and any(
+            len(f) == 1 and f.isascii()
+            for f in (c.casefold(), c.upper(), unicodedata.normalize("NFKC", c))
+        ):
+            raise VaultError("invalid_request", "Look-alikes of ASCII letters are refused.")
     if part.split(".", 1)[0].rstrip().upper() in _RESERVED:
         raise VaultError("invalid_request", "Reserved device names are refused.")
 

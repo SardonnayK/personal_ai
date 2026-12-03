@@ -196,7 +196,7 @@ class WriteIn(BaseModel):
 
 
 class TokenIn(BaseModel):
-    token: Id
+    token: Id = ""
 
 
 class TextIn(BaseModel):

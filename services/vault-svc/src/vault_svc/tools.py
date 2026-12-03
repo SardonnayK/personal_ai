@@ -222,9 +222,18 @@ class Tools:
                 }
             return self._apply(ctx, decision, text)
 
-    def confirm_write(self, ctx: CallCtx, token: str) -> dict[str, object]:
+    def confirm_write(self, ctx: CallCtx, token: str = "") -> dict[str, object]:
         self._ensure(ctx, "confirm_write")
         with self._lock:
+            if not token:  # the token does not survive between chat turns: use this session's one
+                token = next(
+                    (
+                        t
+                        for t, c in self._confirms.items()
+                        if c.session == (ctx.session or "") and c.agent == ctx.actor.name
+                    ),
+                    "",
+                )
             conf = self._confirms.get(token)
             if conf is None or conf.session != (ctx.session or "") or conf.agent != ctx.actor.name:
                 raise VaultError("not_found", "Unknown confirmation token.")
