@@ -7,13 +7,9 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_cmd docker
-require_cmd curl
 load_env
 
 MODEL="${LOCAL_MODEL:-qwen3:8b}"
-HOST="${BIND_ADDR:-127.0.0.1}"
-[ "$HOST" = "0.0.0.0" ] && HOST="127.0.0.1"
-API="http://${HOST}:${OLLAMA_PORT:-11434}"
 
 ollama_exec() { dc exec -T ollama "$@"; }
 
@@ -45,14 +41,13 @@ else
   ollama_exec ollama pull "$MODEL" || die "Failed to pull '$MODEL'. Check the model name and internet access."
 fi
 
-# 4. Smoke test via the published API. think:false: qwen3 otherwise spends the budget thinking.
+# 4. Smoke test through the CLI inside the container (Ollama publishes no host port). --think=false:
+# qwen3 otherwise spends the budget thinking. The CLI prints spinner escapes; strip them.
 log "Smoke test: generation with $MODEL"
-gen="$(curl -sS --max-time 600 "$API/api/generate" \
-  -d "{\"model\":\"$MODEL\",\"prompt\":\"Reply with the single word: ready\",\"stream\":false,\"think\":false,\"keep_alive\":\"30m\",\"options\":{\"num_predict\":16}}")" \
-  || die "Generation request to $API failed. Is the port published? Check: docker compose ps"
-case "$gen" in *'"error"'*) die "Generation failed: $gen" ;; esac
-resp="$(printf '%s' "$gen" | sed -n 's/.*"response":"\([^"]*\)".*/\1/p')"
-[ -n "$resp" ] || die "Generation returned no text: $gen"
+raw="$(ollama_exec ollama run "$MODEL" --think=false --keepalive 30m "Reply with the single word: ready" </dev/null 2>&1)" \
+  || die "Generation failed: ${raw: -300}. Inspect: docker compose logs ollama"
+resp="$(printf '%s' "$raw" | sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\r' | LC_ALL=C sed 's/[^[:print:]]//g' | sed 's/^ *//;s/ *$//')"
+[ -n "$resp" ] || die "Generation returned no text."
 log "Generation response: $resp"
 
 # 5. Confirm the model actually runs on the GPU (loaded by the test above)

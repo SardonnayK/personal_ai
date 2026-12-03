@@ -46,8 +46,6 @@ for t in N8N_CAPTURE_TOKEN ORCH_TOKEN JOB_TOKEN VAULT_SVC_TOKEN_N8N VAULT_SVC_TO
 done
 set_env_if_empty N8N_OWNER_EMAIL "owner@personal-ai.local" && log "Set N8N_OWNER_EMAIL." || true
 if set_env_if_empty N8N_OWNER_PASSWORD "Aa1-$(openssl rand -hex 12)"; then log "Generated N8N_OWNER_PASSWORD (see .env)."; fi
-set_env_if_empty N8N_CHAT_USER "owner" >/dev/null || true
-if set_env_if_empty N8N_CHAT_PASSWORD "$(openssl rand -hex 12)"; then log "Generated N8N_CHAT_PASSWORD (see .env)."; fi
 
 # 2. Start (no-op if running; recreates on config change) and wait for health
 log "Starting n8n and its proxy edge..."
@@ -91,14 +89,13 @@ printf '[
 {"id":"orchtoken000001","name":"Orch token","type":"httpHeaderAuth","data":{"name":"X-Orch-Token","value":"%s"}},
 {"id":"jobtoken00000001","name":"Job token","type":"httpHeaderAuth","data":{"name":"X-Job-Token","value":"%s"}},
 {"id":"vaultsvctoken001","name":"vault-svc token","type":"httpHeaderAuth","data":{"name":"Authorization","value":"Bearer %s"}},
-{"id":"chatbasicauth001","name":"Chat page login","type":"httpBasicAuth","data":{"user":"%s","password":"%s"}},
 {"id":"ollamalocal00001","name":"Ollama local","type":"ollamaApi","data":{"baseUrl":"http://ollama:11434"}}
-]' "$N8N_CAPTURE_TOKEN" "$ORCH_TOKEN" "$JOB_TOKEN" "$VAULT_SVC_TOKEN_N8N" "$N8N_CHAT_USER" "$N8N_CHAT_PASSWORD" \
+]' "$N8N_CAPTURE_TOKEN" "$ORCH_TOKEN" "$JOB_TOKEN" "$VAULT_SVC_TOKEN_N8N" \
   | dc exec -T n8n sh -c 'cat > /tmp/cred.json'
 n8n_cli import:credentials --input=/tmp/cred.json >/dev/null \
   || { dc exec -T n8n rm -f /tmp/cred.json; die "Credential import failed. See: docker compose logs n8n"; }
 dc exec -T n8n rm -f /tmp/cred.json
-log "Credentials imported (6)."
+log "Credentials imported (5)."
 
 # 5. Workflows. Each JSON has a fixed top-level "id", so import upserts (no duplicates).
 # __LOCAL_MODEL__ is rendered into a copy; the repo files are never changed.
@@ -145,6 +142,7 @@ if curl -fsS --max-time 20 -c "$jar" -o /dev/null -X POST "$BASE/rest/login" -H 
     fi
   done
   rest DELETE credentials/spikeollama0001 2>/dev/null || true
+  rest DELETE credentials/chatbasicauth001 2>/dev/null || true   # the chat page used basic auth before n8n user auth
 else
   warn "Could not log in to n8n to remove spike leftovers (skipped; harmless on a fresh install)."
 fi
@@ -155,20 +153,36 @@ wait_healthy n8n "${N8N_WAIT_TIMEOUT:-180}"
 
 # 7. The chat page and the webhooks must be live and protected.
 code() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@" 2>/dev/null || true; }
+# Chat page: n8n user auth. Without a session cookie the page must not run the agent; with one it is
+# let through. The probe sends an EMPTY message: past auth, "Normalise" rejects it before any model call.
+chat="$BASE/webhook/$CHAT_PATH/chat"
+chat_post() { code "$@" -X POST "$chat" -H 'Content-Type: application/json' \
+  -d '{"action":"sendMessage","sessionId":"setup-check","chatInput":""}'; }
+login_body="$(printf '{"emailOrLdapLoginId":"%s","password":"%s"}' "$N8N_OWNER_EMAIL" "$N8N_OWNER_PASSWORD")"
 waited=0
-until [ "$(code -u "$N8N_CHAT_USER:$N8N_CHAT_PASSWORD" "$BASE/webhook/$CHAT_PATH/chat")" = "200" ]; do
-  [ "$waited" -lt 90 ] || die "Chat page $BASE/webhook/$CHAT_PATH/chat did not return 200 with the login after 90s. Check: docker compose logs n8n"
+# /healthz is green before the editor API is back after the restart: retry the login.
+until curl -fsS --max-time 20 -c "$jar" -o /dev/null -X POST "$BASE/rest/login" -H 'Content-Type: application/json' -d "$login_body" 2>/dev/null; do
+  [ "$waited" -lt 90 ] || die "Cannot log in to n8n as $N8N_OWNER_EMAIL to check the chat page. Check N8N_OWNER_PASSWORD in .env and: docker compose logs n8n"
   sleep 3; waited=$((waited + 3))
 done
-[ "$(code "$BASE/webhook/$CHAT_PATH/chat")" = "401" ] || die "Chat page answered without a login (expected 401)."
+waited=0
+until [ "$(chat_post)" = "401" ]; do
+  [ "$waited" -lt 90 ] || die "Chat page $chat did not answer 401 without a session after 90s. Is the workflow published? Check: docker compose logs n8n"
+  sleep 3; waited=$((waited + 3))
+done
+c="$(chat_post -b "$jar")"
+{ [ "$c" != "401" ] && [ "$c" != "403" ] && [ "$c" != "000" ]; } \
+  || die "Chat page refused a logged-in session (HTTP $c). Expected it to pass n8n user auth."
+c="$(code "$chat")"
+[ "$c" != "200" ] || die "Chat page served its page without a session (expected a redirect to n8n sign-in)."
 for hook in orchestrator run-subagent capture-note; do
   c="$(code -X POST "$BASE/webhook/$hook" -H 'Content-Type: application/json' -d '{}')"
   [ "$c" = "403" ] || die "POST /webhook/$hook without a token returned '$c' (expected 403). Is it published?"
 done
-log "Chat page live behind login; webhooks reject calls without their token."
+log "Chat page needs an n8n session (no session: 401, no agent run); webhooks reject calls without their token."
 
 log "n8n setup complete."
 log "UI:        $BASE   (owner: $N8N_OWNER_EMAIL, password in .env)"
-log "Chat page: $BASE/webhook/$CHAT_PATH/chat   (login: $N8N_CHAT_USER / N8N_CHAT_PASSWORD in .env)"
+log "Chat page: $BASE/webhook/$CHAT_PATH/chat   (sign in to the n8n UI in the same browser first; approve the n8n consent screen if it asks)"
 log "Webhooks:  POST $BASE/webhook/{orchestrator,run-subagent,capture-note} (tokens in .env)"
 log "Example:   curl -X POST $BASE/webhook/capture-note -H 'X-Capture-Token: <N8N_CAPTURE_TOKEN from .env>' -H 'Content-Type: application/json' -d '{\"title\":\"Hello\",\"body\":\"First note\"}'"

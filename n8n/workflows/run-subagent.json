@@ -551,10 +551,6 @@
             {
               "name": "X-Source",
               "value": "={{ $('Grant result').first().json.source }}"
-            },
-            {
-              "name": "X-Grant",
-              "value": "={{ $('Grant result').first().json.grant_id }}"
             }
           ]
         },
@@ -615,10 +611,6 @@
             {
               "name": "X-Source",
               "value": "={{ $('Grant result').first().json.source }}"
-            },
-            {
-              "name": "X-Grant",
-              "value": "={{ $('Grant result').first().json.grant_id }}"
             }
           ]
         },
@@ -675,10 +667,6 @@
             {
               "name": "X-Source",
               "value": "={{ $('Grant result').first().json.source }}"
-            },
-            {
-              "name": "X-Grant",
-              "value": "={{ $('Grant result').first().json.grant_id }}"
             }
           ]
         },
@@ -1191,7 +1179,7 @@
           "conditions": [
             {
               "id": "c1",
-              "leftValue": "={{ !!$('Report path').first().json.callback_url }}",
+              "leftValue": "={{ $('Report path').first().json.source === 'voice' && !!$('Report path').first().json.callback_url }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -1215,14 +1203,19 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "={{ $('Report path').first().json.callback_url }}",
+        "url": "={{ 'http://voice-agent:7860/internal/jobs/' + $('Report path').first().json.job_id }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({job_id: $('Report path').first().json.job_id, agent: $('Report path').first().json.agent, status: $('Report path').first().json.status}) }}",
         "options": {
-          "timeout": 10000
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
         }
       },
       "credentials": {

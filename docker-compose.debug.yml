@@ -1,0 +1,10 @@
+# Optional: re-publish Ollama and Speaches on the host for debugging (they have no auth).
+#   docker compose --profile voice -f docker-compose.yml -f docker-compose.debug.yml up -d ollama speaches
+# doctor.sh will FAIL while these ports are published. Remove them again with a plain `up -d`.
+services:
+  ollama:
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+  speaches:
+    ports:
+      - "127.0.0.1:${SPEACHES_PORT:-8000}:8000"

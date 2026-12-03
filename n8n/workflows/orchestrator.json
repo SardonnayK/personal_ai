@@ -39,19 +39,14 @@
       "parameters": {
         "public": true,
         "mode": "hostedChat",
-        "authentication": "basicAuth",
+        "authentication": "n8nUserAuth",
         "initialMessages": "Sol here. What's up?",
         "options": {
           "title": "Sol",
           "subtitle": "Your assistant",
           "responseMode": "lastNode",
-          "inputPlaceholder": "Ask Sol, or say 'ask scout ...'"
-        }
-      },
-      "credentials": {
-        "httpBasicAuth": {
-          "id": "chatbasicauth001",
-          "name": "Chat page login"
+          "inputPlaceholder": "Ask Sol, or say 'ask scout ...'",
+          "allowedOrigins": "http://localhost:5678,http://127.0.0.1:5678"
         }
       },
       "webhookId": "orchestrator-chat"
@@ -155,7 +150,7 @@
               "id": "u1",
               "name": "output",
               "type": "string",
-              "value": "={{ 'assistant unavailable: ' + ($json.error?.message || 'vault-svc did not answer') }}"
+              "value": "={{ 'assistant unavailable: ' + ($json.error?.message || $json.body?.error?.message || 'vault-svc did not answer') }}"
             }
           ]
         },
@@ -260,7 +255,7 @@
           "parameters": [
             {
               "name": "X-Caller-Agent",
-              "value": "sol"
+              "value": "={{ $('Load prompt').first().json.name }}"
             },
             {
               "name": "X-Session",
@@ -312,7 +307,7 @@
           "parameters": [
             {
               "name": "X-Caller-Agent",
-              "value": "sol"
+              "value": "={{ $('Load prompt').first().json.name }}"
             },
             {
               "name": "X-Session",
@@ -360,7 +355,7 @@
           "parameters": [
             {
               "name": "X-Caller-Agent",
-              "value": "sol"
+              "value": "={{ $('Load prompt').first().json.name }}"
             },
             {
               "name": "X-Session",
@@ -412,7 +407,7 @@
           "parameters": [
             {
               "name": "X-Caller-Agent",
-              "value": "sol"
+              "value": "={{ $('Load prompt').first().json.name }}"
             },
             {
               "name": "X-Session",
@@ -460,7 +455,7 @@
           "parameters": [
             {
               "name": "X-Caller-Agent",
-              "value": "sol"
+              "value": "={{ $('Load prompt').first().json.name }}"
             },
             {
               "name": "X-Session",
@@ -780,7 +775,7 @@
           "parameters": [
             {
               "name": "X-Caller-Agent",
-              "value": "sol"
+              "value": "={{ $('Load prompt').first().json.name }}"
             },
             {
               "name": "X-Session",
@@ -828,6 +823,39 @@
             {
               "id": "c1",
               "leftValue": "={{ $json.statusCode === 200 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c3f1a9d2-6b7e-5a14-9d20-4e8b1f3c7a55",
+      "name": "Logged?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        740,
+        110
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.statusCode >= 200 && $json.statusCode < 300 }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -908,7 +936,7 @@
       "main": [
         [
           {
-            "node": "Try confirm",
+            "node": "Logged?",
             "type": "main",
             "index": 0
           }
@@ -1088,6 +1116,24 @@
         [
           {
             "node": "Agent orchestrator (sol)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Logged?": {
+      "main": [
+        [
+          {
+            "node": "Try confirm",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unavailable",
             "type": "main",
             "index": 0
           }

@@ -95,7 +95,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        660,
+        770,
         -100
       ],
       "parameters": {
@@ -108,7 +108,7 @@
           "parameters": [
             {
               "name": "X-Caller-Agent",
-              "value": "sol"
+              "value": "={{ $('Load agent').first().json.name }}"
             },
             {
               "name": "X-Source",
@@ -118,7 +118,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({path: $json.name, text: $json.text}) }}",
+        "jsonBody": "={{ JSON.stringify({path: $('Build note').first().json.name, text: $('Build note').first().json.text}) }}",
         "options": {
           "response": {
             "response": {
@@ -141,7 +141,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        880,
+        990,
         -100
       ],
       "parameters": {
@@ -174,7 +174,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
       "position": [
-        1100,
+        1210,
         -200
       ],
       "parameters": {
@@ -191,7 +191,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
       "position": [
-        1100,
+        1210,
         0
       ],
       "parameters": {
@@ -216,6 +216,39 @@
         "responseBody": "={{ { \"error\": \"expected JSON {\\\"title\\\": string, \\\"body\\\": string}\" } }}",
         "options": {
           "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "d4a2b8e1-7c3f-5b25-8e31-5f9c2a4d8b66",
+      "name": "Load agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        550,
+        -100
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "http://vault-svc:8080/agents/orchestrator/prompt",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "instance",
+              "value": "text"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaultsvctoken001",
+          "name": "vault-svc token"
         }
       }
     }
@@ -254,7 +287,7 @@
       "main": [
         [
           {
-            "node": "Write note",
+            "node": "Load agent",
             "type": "main",
             "index": 0
           }
@@ -277,6 +310,24 @@
         [
           {
             "node": "Respond created",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load agent": {
+      "main": [
+        [
+          {
+            "node": "Write note",
             "type": "main",
             "index": 0
           }

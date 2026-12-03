@@ -6,6 +6,10 @@
 #   3. run-subagent's Route switch has the 4 routes plus a fallback output.
 #   4. Every Ollama node has numCtx 8192, keepAlive 30m, think false and temperature 0.
 #   5. Every webhook has header auth; every file has a top-level id.
+#   6. The chat trigger uses n8n user auth and an allowedOrigins list (no basic auth, no wildcard).
+#   7. No $fromAI in any tool url or method.
+#   8. Every run-subagent tool node sends X-Job and X-Session.
+#   9. "Nudge voice" does not follow redirects.
 set -euo pipefail
 
 # shellcheck source=lib/common.sh
@@ -48,6 +52,21 @@ for f in "${files[@]}"; do
         | .name' "$f")"
   verify "$base: no tool header uses \$fromAI" "$base: \$fromAI in headers of: $bad" test -z "$bad"
 
+  # 7. no model-controlled url or method
+  bad="$(jq -r '.nodes[] | select(.type | test("httpRequestTool|toolWorkflow|httpRequest"))
+        | select([.parameters.url, .parameters.method] | any(. != null and (tostring | contains("$fromAI"))))
+        | .name' "$f")"
+  verify "$base: no \$fromAI in any url or method" "$base: \$fromAI in url or method of: $bad" test -z "$bad"
+
+  # 6. chat trigger: n8n user auth, explicit origins
+  while IFS= read -r n; do
+    # shellcheck disable=SC2016  # $n is a jq variable
+    verify "$base: chat trigger '$n' uses n8nUserAuth with allowedOrigins" \
+      "$base: chat trigger '$n' needs authentication n8nUserAuth and options.allowedOrigins (no *)" \
+      jq -e --arg n "$n" '.nodes[] | select(.name == $n) | .parameters.authentication == "n8nUserAuth"
+        and ((.parameters.options.allowedOrigins // "*") | (. != "*" and length > 0))' "$f"
+  done < <(jq -r '.nodes[] | select(.type == "@n8n/n8n-nodes-langchain.chatTrigger") | .name' "$f")
+
   # 4. Ollama nodes
   while IFS= read -r n; do
     if jq -e --arg n "$n" '.nodes[] | select(.name == $n) | .parameters.options
@@ -72,6 +91,16 @@ if [ -f "$rs" ]; then
   verify "run-subagent: Route has the 4 routes" "run-subagent: Route routes are [$got], want [$want]" test "$got" = "$want"
   verify "run-subagent: Route has a fallback output" "run-subagent: Route has no fallback output" \
     jq -e '.nodes[] | select(.name == "Route") | .parameters.options.fallbackOutput == "extra"' "$rs"
+  # 8. identity headers on every tool node
+  while IFS= read -r n; do
+    # shellcheck disable=SC2016  # $n is a jq variable
+    verify "run-subagent: tool '$n' sends X-Job and X-Session" "run-subagent: tool '$n' lacks X-Job or X-Session" \
+      jq -e --arg n "$n" '.nodes[] | select(.name == $n) | [.parameters.headerParameters.parameters[]?.name]
+        | (index("X-Job") != null) and (index("X-Session") != null)' "$rs"
+  done < <(jq -r '.nodes[] | select(.type == "n8n-nodes-base.httpRequestTool") | .name' "$rs")
+  # 9. the nudge must not follow redirects
+  verify "run-subagent: Nudge voice does not follow redirects" "run-subagent: Nudge voice must set options.redirect.redirect.followRedirects false" \
+    jq -e '.nodes[] | select(.name == "Nudge voice") | .parameters.options.redirect.redirect.followRedirects == false' "$rs"
   verify "run-subagent: Route fallback is wired" "run-subagent: Route fallback output is not wired" \
     jq -e '.connections.Route.main | length == 5 and (.[4] | length) > 0' "$rs"
 else

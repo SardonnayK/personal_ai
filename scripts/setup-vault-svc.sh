@@ -70,7 +70,7 @@ try:
     os.remove(probe)
     print("vault writable: yes")
 except OSError as e:
-    errors.append(f"vault is not writable by uid {os.getuid()} ({e}). On native Linux make the vault writable by that uid, e.g. chmod -R a+rwX \"$VAULT_PATH\"")
+    errors.append(f"vault is not writable by uid {os.getuid()} ({e}). On native Linux give that uid access, e.g. sudo chown -R 10001 \"$VAULT_PATH\" or sudo setfacl -R -m u:10001:rwX \"$VAULT_PATH\"")
 
 for e in errors:
     print("ERROR:", e, file=sys.stderr)

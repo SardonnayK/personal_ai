@@ -63,6 +63,7 @@ set_env() {
   else
     printf '\n%s=%s\n' "$key" "$val" >> "$f"
   fi
+  chmod 600 "$f" 2>/dev/null || true   # .env holds secrets; ignore failure (NTFS mounts cannot do it)
   export "$key=$val"
 }
 

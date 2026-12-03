@@ -4,14 +4,15 @@
 # Usage: ./scripts/doctor.sh      (run after ./scripts/setup.sh, with the stack up)
 # Checks: vault-svc validate; only vault-svc mounts the vault; one model at context 8192;
 #         VRAM headroom; no/wrong token is refused on every endpoint; n8n has no egress;
-#         published ports bind loopback; TZ agrees; tokens are long and distinct.
+#         published ports bind loopback; ollama and speaches unreachable from the host;
+#         TZ agrees; tokens are long and distinct.
 set -uo pipefail
 
 # shellcheck source=lib/common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 case "${1:-}" in
-  -h|--help) sed -n '2,7p' "${BASH_SOURCE[0]}"; exit 0 ;;
+  -h|--help) sed -n '2,8p' "${BASH_SOURCE[0]}"; exit 0 ;;
   '') ;;
   *) die "Unknown argument: $1 (this script takes none)" ;;
 esac
@@ -163,6 +164,19 @@ else
     *) warn_ "published port(s) not on loopback (BIND_ADDR=${BIND_ADDR}, deliberate?):$badports" ;;
   esac
 fi
+
+# 7b. Ollama and Speaches have no auth, so they must not be reachable from the host
+# (no published port, and nothing answering on their default host ports).
+exposed=""
+for s in ollama speaches; do
+  c="$(cid "$s")"; [ -n "$c" ] || continue
+  [ -z "$(docker inspect -f '{{range $p,$b := .NetworkSettings.Ports}}{{range $b}}{{.HostPort}} {{end}}{{end}}' "$c")" ] || exposed="$exposed $s(published)"
+done
+for pp in "ollama:${OLLAMA_PORT:-11434}" "speaches:${SPEACHES_PORT:-8000}"; do
+  [ "$(code "http://127.0.0.1:${pp#*:}/")" = "000" ] || exposed="$exposed ${pp%%:*}(answers on ${pp#*:})"
+done
+if [ -z "$exposed" ]; then pass "ollama and speaches are not reachable from the host (no published ports)"
+else fail "unauthenticated service(s) reachable from the host:$exposed. Remove the debug override: docker compose --profile voice --profile automation up -d"; fi
 
 # 8. TZ agrees across containers (env value and the offset the container clock really uses)
 want_tz="${TZ:-Africa/Johannesburg}"
