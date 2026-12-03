@@ -471,6 +471,9 @@ paths:
         please do` (and is not a refusal). A first answer that is not a yes kills the token; the
         caller must issue a new `write_note`. Issuing a token retires every older token of the
         same agent and session. Tokens expire after 3 turns or 10 minutes.
+
+        `token` is optional: without it vault-svc confirms the session's single pending
+        confirmation (`X-Session` is required). With none pending it refuses (`404`).
       parameters:
         - $ref: "#/components/parameters/CallerAgent"
         - $ref: "#/components/parameters/Session"
@@ -482,10 +485,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [token]
               properties:
                 token:
                   type: string
+                  description: Omit to confirm the session's single pending confirmation.
       responses:
         "200":
           description: Written.

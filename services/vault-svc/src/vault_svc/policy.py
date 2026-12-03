@@ -1,7 +1,7 @@
 """Vault confinement and the zone write policy (agent-v1.md section 8).
 
-``Vault`` is the confined filesystem layer. Its path handling descends from the voice-agent's
-``vault.py`` (copied, not moved; WP6 deletes the original): every path from a caller goes
+``Vault`` is the confined filesystem layer. Its path handling was carried over from the
+voice-agent's original vault module: every path from a caller goes
 through ``Vault.normalize`` and ``Vault.abspath`` before any I/O.
 
 ``ZonePolicy.decide`` is the one place that says what a caller may write.
@@ -205,15 +205,21 @@ class Vault:
 
     # -- writes (no policy here: callers decide first) -----------------------------------
 
-    def create(self, rel: str, text: str) -> str:
+    def _create_exclusive(self, rel: str, text: str) -> str:
+        """Create a new note; ``open("x")`` is atomic, so exactly one racing creator wins."""
         path = self.abspath(rel)
-        if path.exists():
-            raise VaultError("invalid_request", f"Note already exists: {rel}")
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.parent.resolve().is_relative_to(self.root):
             raise VaultError("invalid_request", "Path escapes the vault.")
-        path.write_text(_nl(text), encoding="utf-8")
+        with path.open("x", encoding="utf-8") as fh:
+            fh.write(_nl(text))
         return self._rel(path)
+
+    def create(self, rel: str, text: str) -> str:
+        try:
+            return self._create_exclusive(rel, text)
+        except FileExistsError:
+            raise VaultError("invalid_request", f"Note already exists: {rel}") from None
 
     def append(self, rel: str, text: str) -> str:
         path = self.abspath(rel)
@@ -226,7 +232,10 @@ class Vault:
         return self._rel(path)
 
     def append_or_create(self, rel: str, text: str) -> str:
-        return self.append(rel, text) if self.abspath(rel).is_file() else self.create(rel, text)
+        try:
+            return self._create_exclusive(rel, text)
+        except FileExistsError:
+            return self.append(rel, text)
 
     def replace(self, rel: str, text: str) -> str:
         """Atomically replace (or create) a note."""
@@ -315,7 +324,7 @@ class GrantStore:
             return None
         grant = self._grants.get(grant_id)
         if grant and grant.expires_at <= self._clock():
-            del self._grants[grant_id]
+            self._grants.pop(grant_id, None)
             return None
         return grant
 

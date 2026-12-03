@@ -305,7 +305,10 @@ def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) 
     async def sweeper() -> None:
         while True:
             await asyncio.sleep(SWEEP_SECONDS)
-            sweep()
+            try:
+                sweep()
+            except Exception:
+                logger.exception("sweep failed; will retry")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -627,6 +630,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) 
     @app.post("/pending")
     def enqueue_pending(_: Annotated[Principal, system_scope], body: PendingIn) -> JSONResponse:
         agent = _find(svc.registry.snapshot(), body.agent)
+        check_job(body.job_id)
+        path = svc.vault.normalize(body.path) if body.path else None
         row, created = svc.pending.enqueue(
             NewResult(
                 job_id=body.job_id,
@@ -637,7 +642,7 @@ def create_app(settings: Settings, clock: Callable[[], datetime] | None = None) 
                 session_id=body.session_id,
                 summary=strip_markers(body.summary),
                 version=body.version or agent.meta.version,
-                path=body.path,
+                path=path,
             )
         )
         return JSONResponse(row, status_code=201 if created else 200)

@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .turns import one_line
+
 BLOCK_MAX_LINES = 3
 BLOCK_MAX_CHARS = 440  # ~110 tokens; the "Pending results:" heading brings it to ~120
 _LINE_MAX = 140
@@ -170,8 +172,10 @@ def _clip(text: str, cap: int) -> str:
 
 
 def _line(r: dict[str, object]) -> str:
-    prefix = f"- [{r['job_id']}] {r['agent']}: {_clip(str(r['task']), _TASK_MAX)} -> "
-    suffix = f" [[{r['path']}]]" if r["path"] else ""
+    prefix = (
+        f"- [{r['job_id']}] {one_line(str(r['agent']))}: {_clip(str(r['task']), _TASK_MAX)} -> "
+    )
+    suffix = f" [[{one_line(str(r['path']))}]]" if r["path"] else ""
     summary = str(r["summary"]) or "finished"
     if r["status"] == "error":
         summary = "FAILED: " + summary

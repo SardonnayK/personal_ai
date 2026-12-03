@@ -21,6 +21,7 @@ from pathlib import Path
 from .agents import Agent, Snapshot, split_frontmatter
 from .audit import AuditLog
 from .policy import (
+    BARE_NAME_MIN,
     MAX_GRANT_PATHS,
     MAX_READ_CHARS,
     Actor,
@@ -48,7 +49,9 @@ USER_MAX_CHARS = 1400
 CONFIRM_MAX_TURNS = 3
 CONFIRM_TTL = timedelta(minutes=10)
 _AFFIRM = re.compile(
-    r"^\W*(?:ok(?:ay)?[\s,]+)?(yes|yeah|yep|sure|do it|go ahead|confirm|please do)\b", re.IGNORECASE
+    r"^\W*(?:ok(?:ay)?\W*$"
+    r"|(?:ok(?:ay)?[\s,]+)?(?:yes|yeah|yep|sure|do it|go ahead|confirm|please do)\b)",
+    re.IGNORECASE,
 )
 _NEGATE = re.compile(r"\b(no|not|don'?t|stop|cancel|wait)\b", re.IGNORECASE)
 _SESSION_SOURCE = {"voice": "voice", "chat": "chat", "tg": "telegram"}
@@ -469,7 +472,10 @@ class Tools:
                 bad.append(p)
                 continue
             name = norm.rsplit("/", 1)[-1]
-            bare_ok = counts.get(name.casefold(), 0) == 1 and len(name.removesuffix(".md")) >= 4
+            bare_ok = (
+                counts.get(name.casefold(), 0) == 1
+                and len(name.removesuffix(".md")) >= BARE_NAME_MIN
+            )
             if (
                 norm.startswith("personal/")
                 and self.vault.is_file(norm)

@@ -7,6 +7,7 @@ it only has to outlive a confirmation (3 turns) or a grant (30 minutes).
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
@@ -44,6 +45,7 @@ class TurnLog:
         self.vault = vault
         self._clock = clock
         self._audit = audit
+        self._lock = threading.Lock()
         self._seq = 0
         self._by_id: OrderedDict[str, TurnRecord] = OrderedDict()
         self._user: dict[str, list[TurnRecord]] = {}
@@ -59,42 +61,47 @@ class TurnLog:
         job: str | None = None,
         path: str | None = None,
     ) -> str:
-        now = self._clock()
-        check_job(job)
-        if path:
-            path = self.vault.normalize(path)
-        if turn_id is not None and turn_id in self._by_id:
-            raise VaultError("conflict", f"Duplicate turn_id '{turn_id}'.")
-        body = one_line(text)
-        if role == "job":
-            body = (
-                f"job: {body}" + (f" [[{path}]]" if path else "") + (f" (job {job})" if job else "")
+        with self._lock:
+            now = self._clock()
+            check_job(job)
+            if path:
+                path = self.vault.normalize(path)
+            if turn_id is not None and turn_id in self._by_id:
+                raise VaultError("conflict", f"Duplicate turn_id '{turn_id}'.")
+            body = one_line(text)
+            if role == "job":
+                body = (
+                    f"job: {body}"
+                    + (f" [[{path}]]" if path else "")
+                    + (f" (job {job})" if job else "")
+                )
+            else:
+                body = f"{role}: {body}"
+            line = f"- {now:%H:%M:%S} · {head} · {body}"
+            log_rel = self.vault.append_or_create(
+                f"machine/agents/{owner}/log/{now:%Y-%m-%d}.md", line
             )
-        else:
-            body = f"{role}: {body}"
-        line = f"- {now:%H:%M:%S} · {head} · {body}"
-        log_rel = self.vault.append_or_create(f"machine/agents/{owner}/log/{now:%Y-%m-%d}.md", line)
-        if self._audit:
-            self._audit.record(
-                agent=owner,
-                job=job,
-                session=session,
-                path=log_rel,
-                mode="append",
-                size=len(line.encode()),
-                decision="system",
-            )
-        self._seq += 1
-        tid = turn_id or str(uuid.uuid4())
-        rec = TurnRecord(tid, session, role, text, self._seq)
-        self._by_id[tid] = rec
-        while len(self._by_id) > _MAX_INDEX:
-            self._by_id.popitem(last=False)
-        if role == "user":
-            hist = self._user.setdefault(session, [])
-            hist.append(rec)
-            del hist[:-50]
-        return tid
+            if self._audit:
+                self._audit.record(
+                    agent=owner,
+                    job=job,
+                    session=session,
+                    path=log_rel,
+                    mode="append",
+                    size=len(line.encode()),
+                    decision="system",
+                )
+            self._seq += 1
+            tid = turn_id or str(uuid.uuid4())
+            rec = TurnRecord(tid, session, role, text, self._seq)
+            self._by_id[tid] = rec
+            while len(self._by_id) > _MAX_INDEX:
+                self._by_id.popitem(last=False)
+            if role == "user":
+                hist = self._user.setdefault(session, [])
+                hist.append(rec)
+                del hist[:-50]
+            return tid
 
     def turn(self, turn_id: str) -> TurnRecord | None:
         return self._by_id.get(turn_id)

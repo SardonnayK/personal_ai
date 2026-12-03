@@ -778,3 +778,50 @@ def test_schedules_respect_days_and_enabled(client: TestClient, vault_root: Path
     assert due(client, "2026-12-01T20:55:00", "2026-12-01T21:05:00")[0]["id"] == "evening-wrap"
     path.write_text(text.replace("max_iterations: 6", "max_iterations: 6\nenabled: false"))
     assert due(client, "2026-12-02T06:00:00", "2026-12-02T22:00:00") == []
+
+
+# -- review fixes: concurrency, search recall ----------------------------------------------
+
+
+def test_concurrent_turns_on_a_fresh_day_all_succeed(client: TestClient, vault_root: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def post(i: int) -> int:
+        return client.post(
+            "/turns",
+            headers=N8N,
+            json={
+                "agent": "sol",
+                "head": "chat",
+                "session": "chat:1",
+                "role": "user",
+                "text": f"line {i}",
+                "turn_id": f"t-{i}",
+            },
+        ).status_code
+
+    with ThreadPoolExecutor(16) as pool:
+        codes = list(pool.map(post, range(16)))
+    assert codes == [200] * 16
+    log = next((vault_root / "machine/agents/sol/log").glob("*.md")).read_text()
+    assert all(f"user: line {i}\n" in log for i in range(16))
+    assert len(log.splitlines()) == 16
+
+    def dup(_: int) -> int:
+        return post(3)
+
+    with ThreadPoolExecutor(8) as pool:
+        assert set(pool.map(dup, range(8))) == {409}
+
+
+def test_natural_language_search_matches_words_in_different_places(client: TestClient) -> None:
+    r = client.post(
+        "/tools/search_notes", headers=sol(), json={"query": "what did I note about kiwi pricing"}
+    )
+    assert r.status_code == 200
+    assert "personal/meetings/x.md" in [h["path"] for h in r.json()["results"]]
+
+
+def test_search_falls_back_to_any_word(client: TestClient) -> None:
+    r = client.post("/tools/search_notes", headers=sol(), json={"query": "kiwi zebra quartz mango"})
+    assert "personal/meetings/x.md" in [h["path"] for h in r.json()["results"]]

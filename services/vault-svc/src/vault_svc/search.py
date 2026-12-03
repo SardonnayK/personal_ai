@@ -19,6 +19,53 @@ from .policy import Vault, VaultError
 MAX_SEARCH_FILE_BYTES = 1_000_000
 SNIPPET_RADIUS = 80
 MAX_RESULTS = 10
+MATCH_FRACTION = 0.6
+_PUNCT = ".,;:!?\"'()"
+_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "about",
+        "as",
+        "at",
+        "be",
+        "but",
+        "by",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "me",
+        "my",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "with",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,26 +92,41 @@ class KeywordBackend:
 
     def search(self, query: str, area: str, limit: int) -> list[Hit]:
         needle = query.strip().lower()
-        words = needle.split()
-        scored: list[Hit] = []
+        raw = needle.split()
+        # Drop stopwords, but never reduce a query to nothing.
+        words = [w for w in raw if w.strip(_PUNCT) not in _STOPWORDS] or raw
+        strict: list[Hit] = []
+        loose: list[tuple[int, Hit]] = []
         for path in self.vault.iter_notes(area):
             text = ""
             if path.stat().st_size <= MAX_SEARCH_FILE_BYTES:
                 text = path.read_text(encoding="utf-8", errors="replace")
             low = text.lower()
+            stem = path.stem.lower()
             idx = low.find(needle)
-            name_hit = needle in path.stem.lower()
-            word_hits = sum(1 for w in words if w in low or w in path.stem.lower())
-            if not (name_hit or idx >= 0 or (len(words) > 1 and word_hits == len(words))):
+            name_hit = needle in stem
+            word_hits = sum(1 for w in words if w in low or w in stem)
+            fraction = word_hits / len(words)
+            if not (name_hit or idx >= 0 or word_hits):
                 continue
             if idx < 0:
                 idx = min((i for w in words if (i := low.find(w)) >= 0), default=0)
             start = max(0, idx - SNIPPET_RADIUS)
             snippet = " ".join(text[start : idx + len(needle) + SNIPPET_RADIUS].split())
-            score = (2.0 if name_hit else 0.0) + (1.0 if needle in low else 0.0) + word_hits / 10
-            scored.append(Hit(self.vault.rel_of(path), _title(text, path), snippet, score))
-        scored.sort(key=lambda h: -h.score)  # stable: path order breaks ties
-        return scored[:limit]
+            phrase = needle in low
+            score = (2.0 if name_hit else 0.0) + (1.0 if phrase else 0.0) + fraction
+            hit = Hit(self.vault.rel_of(path), _title(text, path), snippet, score)
+            if name_hit or phrase or fraction >= MATCH_FRACTION:
+                strict.append(hit)
+            else:
+                loose.append((word_hits, hit))
+        if strict:
+            found = strict
+        else:  # nothing passed: OR match, most hits first
+            loose.sort(key=lambda t: -t[0])
+            found = [h for _, h in loose]
+        found.sort(key=lambda h: -h.score)  # stable: path order breaks ties
+        return found[:limit]
 
 
 class EmbedBackend:

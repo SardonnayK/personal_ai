@@ -194,3 +194,12 @@ def test_is_named() -> None:
     assert not is_named(p, "update the standup-notes note")
     assert not is_named(p, "update my standup")
     assert not is_named(p, "update standup-notes-2")
+
+
+def test_affirmation_and_negation() -> None:
+    from vault_svc.tools import is_affirmative
+
+    for yes in ("ok", "okay.", "Okay!", "yes", "ok, sure"):
+        assert is_affirmative(yes), yes
+    for no in ("yes but wait", "yes, don't", "no", "yes, no problem", "ok but wait"):
+        assert not is_affirmative(no), no
