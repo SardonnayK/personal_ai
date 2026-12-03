@@ -108,7 +108,8 @@ class BasicAuthMiddleware:
 
 
 class SingleSessionMiddleware:
-    """409 on ``POST /start`` or a new WebRTC offer while a voice session is live."""
+    """``POST /start`` or a new WebRTC offer while a voice session is live: the newcomer
+    supersedes it (a page reload), except within a short guard of the session starting (409)."""
 
     def __init__(self, app: ASGIApp, state: VoiceState) -> None:
         self.app = app
@@ -120,13 +121,13 @@ class SingleSessionMiddleware:
             return
         path = scope["path"]
         if path == "/start":
-            if self._state.busy:
+            if not await self._state.take_over():
                 await _busy(scope, receive, send)
                 return
         elif path.endswith("api/offer"):
             body = await _read_body(receive)
             receive = _replay(body, receive)
-            if _is_new_offer(body) and not self._state.reserve():
+            if _is_new_offer(body) and not await self._state.reserve():
                 await _busy(scope, receive, send)
                 return
         await self.app(scope, receive, send)

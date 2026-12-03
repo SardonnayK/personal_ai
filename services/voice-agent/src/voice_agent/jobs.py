@@ -19,6 +19,7 @@ from voice_agent.vaultclient import VaultClient, VaultError
 MAX_INFLIGHT_JOBS = 2
 INFLIGHT_TTL_SECONDS = 1800.0  # a lost nudge must not block delegation for good
 RESERVATION_SECONDS = 30.0
+SUPERSEDE_GUARD_SECONDS = 2.5  # a newer offer replaces a live session only after this
 
 
 class TurnLogger:
@@ -43,6 +44,8 @@ class TurnLogger:
                     logger.debug(f"vault-svc already has this turn: {exc}")
                 else:
                     logger.warning(f"vault-svc call failed: {exc}")
+            except Exception as exc:  # one bad link must not break every later one
+                logger.warning(f"turn log call failed: {exc!r}")
 
         self._tail = asyncio.create_task(run())
 
@@ -175,6 +178,8 @@ class VoiceState:
         self.since: datetime | None = None
         self._on_nudge: Callable[[], Awaitable[None]] | None = None
         self._reserved_at: float | None = None
+        self._claimed_at = 0.0  # when the slot was last reserved or connected
+        self._close: Callable[[], Awaitable[object]] | None = None
         self.inflight = InflightJobs()
 
     @property
@@ -190,24 +195,52 @@ class VoiceState:
             time.monotonic() - self._reserved_at < RESERVATION_SECONDS
         )
 
-    def reserve(self) -> bool:
-        """Claim the single voice slot for a new offer; False if it is taken."""
+    async def take_over(self) -> bool:
+        """Free the slot for a new offer. A live or starting session younger than the guard
+        keeps it (False); an older one is superseded: its state is cleared, then it is closed."""
         if self.busy:
-            return False
-        self._reserved_at = time.monotonic()
+            if time.monotonic() - self._claimed_at < SUPERSEDE_GUARD_SECONDS:
+                return False
+            close, self._close = self._close, None
+            self._clear()  # first, so the old session's own cleanup is a no-op
+            if close is not None:
+                try:
+                    await asyncio.wait_for(close(), timeout=5.0)
+                except Exception as exc:  # the old session is already forgotten
+                    logger.warning(f"could not close the superseded session: {exc!r}")
         return True
 
-    def connect(self, session_id: str, on_nudge: Callable[[], Awaitable[None]]) -> None:
+    async def reserve(self) -> bool:
+        """Claim the single voice slot for a new offer; False if a younger session holds it."""
+        if not await self.take_over():
+            return False
+        self._reserved_at = self._claimed_at = time.monotonic()
+        return True
+
+    def connect(
+        self,
+        session_id: str,
+        on_nudge: Callable[[], Awaitable[None]],
+        close: Callable[[], Awaitable[object]] | None = None,
+    ) -> None:
         self.session_id = session_id
         self.since = datetime.now(UTC)
         self._on_nudge = on_nudge
+        self._close = close
         self._reserved_at = None
+        self._claimed_at = time.monotonic()
         self.inflight.clear()
 
-    def disconnect(self) -> None:
+    def disconnect(self, session_id: str) -> None:
+        """End ``session_id``; a no-op if another session has taken over since."""
+        if session_id == self.session_id:
+            self._clear()
+
+    def _clear(self) -> None:
         self.session_id = None
         self.since = None
         self._on_nudge = None
+        self._close = None
         self._reserved_at = None
         self.inflight.clear()
 

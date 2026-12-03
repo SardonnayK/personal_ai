@@ -10,7 +10,13 @@ from typing import Any
 import httpx
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import Frame, LLMContextFrame, LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import (
+    Frame,
+    LLMContextFrame,
+    LLMContextUserTurnFrame,
+    LLMRunFrame,
+    TTSSpeakFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -46,22 +52,44 @@ def get_settings() -> Settings:
 
 
 class OrchestratorLLM(OLLamaLLMService):
-    """Ollama LLM that refreshes the system message and trims the context before every run."""
+    """Ollama LLM that refreshes the system message and trims the context before every run.
+
+    ``on_user_turn`` gets the text of each new user turn. The user aggregator broadcasts
+    ``LLMContextUserTurnFrame`` immediately before the ``LLMContextFrame`` that starts
+    inference, and both pass through here in order, so the turn is registered before any tool
+    can run. (``on_user_turn_stopped`` is dispatched as its own task and may run later;
+    ``on_user_turn_inference_triggered`` fires only after the inference frame was pushed.)
+    """
 
     def __init__(
-        self, *, prepare: Callable[[LLMContext], Awaitable[None]] | None = None, **kwargs: Any
+        self,
+        *,
+        prepare: Callable[[LLMContext], Awaitable[None]] | None = None,
+        on_user_turn: Callable[[str], object] | None = None,
+        **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._prepare = prepare
+        self._on_user_turn = on_user_turn
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if (
+            isinstance(frame, LLMContextUserTurnFrame)
+            and direction == FrameDirection.DOWNSTREAM
+            and not frame.speculation  # a speculative turn may never happen
+            and frame.text
+            and self._on_user_turn is not None
+        ):
+            self._on_user_turn(frame.text)
         if isinstance(frame, LLMContextFrame) and self._prepare is not None:
             await self._prepare(frame.context)
         await super().process_frame(frame, direction)
 
 
 def make_llm(
-    settings: Settings, prepare: Callable[[LLMContext], Awaitable[None]] | None = None
+    settings: Settings,
+    prepare: Callable[[LLMContext], Awaitable[None]] | None = None,
+    on_user_turn: Callable[[str], object] | None = None,
 ) -> OrchestratorLLM:
     """Build the Ollama LLM. qwen3 gets reasoning_effort "none" on every request: Ollama's /v1
     ignores `think` and `/no_think` alone does not stop thinking (spike U5)."""
@@ -70,7 +98,10 @@ def make_llm(
         # Settings.extra is merged into the request kwargs; extra_body goes into the JSON as-is.
         llm_settings.extra = {"extra_body": {"reasoning_effort": "none"}}
     return OrchestratorLLM(
-        prepare=prepare, base_url=settings.ollama_openai_url, settings=llm_settings
+        prepare=prepare,
+        on_user_turn=on_user_turn,
+        base_url=settings.ollama_openai_url,
+        settings=llm_settings,
     )
 
 
@@ -127,7 +158,7 @@ async def bot(runner_args: RunnerArguments) -> None:
         base_url=settings.speaches_base_url,
         settings=OpenAISTTService.Settings(model=settings.stt_model),
     )
-    llm = make_llm(settings, prepare)
+    llm = make_llm(settings, prepare, turns.user_turn)  # per-turn hook (U15)
     tts = SpeachesTTSService(
         base_url=settings.speaches_base_url,
         model=settings.tts_model,
@@ -173,8 +204,6 @@ async def bot(runner_args: RunnerArguments) -> None:
     @user_agg.event_handler("on_user_turn_stopped")
     async def on_user_stopped(_agg: object, _strategy: object, message: Any) -> None:
         monitor.user_stopped()
-        if message.content:
-            turns.user_turn(message.content)  # per-turn hook (U15)
 
     @assistant_agg.event_handler("on_assistant_turn_stopped")
     async def on_assistant_stopped(_agg: object, message: Any) -> None:
@@ -204,7 +233,7 @@ async def bot(runner_args: RunnerArguments) -> None:
     @transport.event_handler("on_client_connected")
     async def on_connected(_transport: object, _client: object) -> None:
         logger.info(f"Client connected ({session})")
-        STATE.connect(session, on_nudge)
+        STATE.connect(session, on_nudge, worker.cancel)
         monitor.arm()  # undelivered results from earlier sessions come up at the first lull
         if greeting:
             await worker.queue_frames([TTSSpeakFrame(greeting)])
@@ -215,14 +244,14 @@ async def bot(runner_args: RunnerArguments) -> None:
     @transport.event_handler("on_client_disconnected")
     async def on_disconnected(_transport: object, _client: object) -> None:
         logger.info("Client disconnected")
-        STATE.disconnect()
+        STATE.disconnect(session)
         monitor.close()
         await worker.cancel()
 
     try:
         await WorkerRunner(handle_sigint=runner_args.handle_sigint).run(worker)
     finally:
-        STATE.disconnect()
+        STATE.disconnect(session)
         monitor.close()
         await turns.flush()
         await vault.aclose()

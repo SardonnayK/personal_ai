@@ -138,32 +138,35 @@ def build_tools(
         if jobs.full():
             await params.result_callback({"error": DELEGATE_LIMIT_MESSAGE, "code": "job_limit"})
             return
-        await turns.flush()  # the grant check needs the owner's turn to exist
         job_id = f"j-{uuid.uuid4().hex[:8]}"
+        turn_id = turns.last_user_turn_id or uuid.uuid4().hex
+        if not job_token:  # never send an empty token
+            logger.error("JOB_TOKEN is empty: not calling run-subagent")
+        else:
+            jobs.add(job_id)  # reserved in the same step as the check: no await in between
         payload = {
             "job_id": job_id,
             "agent": agent,
             "task": task[:MAX_TASK_CHARS],
             "caller": "voice",
             "session_id": session,
-            "turn_id": turns.last_user_turn_id or uuid.uuid4().hex,
+            "turn_id": turn_id,
             "edit_paths": (edit_paths or [])[:MAX_EDIT_PATHS],
             "callback_url": f"{callback_base.rstrip('/')}/internal/jobs/{job_id}",
         }
         started = False
-        if not job_token:  # never send an empty token
-            logger.error("JOB_TOKEN is empty: not calling run-subagent")
-        else:
-            jobs.add(job_id)  # counted before the request so concurrent calls cannot overshoot
-            try:
+        try:
+            await turns.flush()  # the grant check needs the owner's turn to exist
+            if job_token:
                 resp = await http.post(
                     run_subagent_url, json=payload, headers={"X-Job-Token": job_token}
                 )
                 started = resp.status_code == 202
                 if not started:
                     logger.warning(f"run-subagent answered HTTP {resp.status_code}")
-            except httpx.HTTPError as exc:
-                logger.warning(f"run-subagent request failed: {exc!r}")
+        except httpx.HTTPError as exc:
+            logger.warning(f"run-subagent request failed: {exc!r}")
+        finally:
             if not started:
                 jobs.finish(job_id)
         # Canned speech, no LLM pass (U9). append_to_context=False keeps the tool-call/result

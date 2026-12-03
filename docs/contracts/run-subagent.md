@@ -88,7 +88,7 @@ Delivery (D8). The durable record is the pending queue in vault-svc, not the cal
 
 1. For every `async` job (T2) the workflow ends with `POST /pending` (system scope) carrying `job_id, agent, version, task (first 200 chars), status, summary (the error message when `status` is `error`), path, caller, session_id`. The call is idempotent on `job_id`. Sync jobs (T1, T3) return their result to the caller and are not queued; schedule results land in the daily note, the journal and the report.
 2. The workflow logs the result: the daily note line (section 4) and the conversation-log job line.
-3. The workflow then sends a **nudge**: `POST callback_url` with header `X-Job-Token` and the small body `{"job_id": "j-7f3a", "agent": "scout", "status": "done"}`, retried 3 times at 2 s. The receiver answers `200 {}`.
+3. The workflow then sends a **nudge**: `POST callback_url` with header `X-Job-Token` and the small body `{"job_id": "j-7f3a", "agent": "scout", "status": "done"}`, retried 3 times at 2 s. The receiver answers `202 {}`; callers treat any 2xx as success.
 
 The nudge only tells a live voice session to re-read `GET /pending/block` and start its lull timer. It carries no result and the receiver must not speak or inject from it. If every retry fails (voice hung up), nothing more happens: the result is already pending and is raised at the first lull of the next session on any head. There is no Telegram fallback (D7 and D8); `JOB_FALLBACK_DELIVERY` is not used.
 

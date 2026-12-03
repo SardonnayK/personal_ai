@@ -80,6 +80,26 @@ def test_trimmer_never_starts_on_an_orphaned_tool_result() -> None:
     assert out[1]["content"] == "latest"
 
 
+def test_trimmer_never_trims_past_the_newest_user_turn() -> None:
+    messages: list[dict] = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "find it"},
+    ]
+    for i in range(3):
+        messages.append(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": str(i), "type": "function"}],
+            }
+        )
+        messages.append({"role": "tool", "tool_call_id": str(i), "content": "r" * 12000})
+    assert estimate_context_tokens(messages) > MAX_CONTEXT_TOKENS
+    out = trim_messages(messages)
+    assert out == messages
+    assert out[1]["content"] == "find it"
+
+
 def test_small_context_is_untouched() -> None:
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
     assert trim_messages(messages) == messages

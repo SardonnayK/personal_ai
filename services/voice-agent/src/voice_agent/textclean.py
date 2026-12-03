@@ -72,7 +72,8 @@ class StreamCleaner:
 
     def flush(self) -> str:
         """End of one LLM response: release held text (unless inside a think block)."""
-        rest = "" if self._in_think else self._buf
+        held = self._in_think or self._buf.startswith("[delivered:")  # half a marker: never spoken
+        rest = "" if held else self._buf
         self.reset()
         return rest
 

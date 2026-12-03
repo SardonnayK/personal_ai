@@ -9,6 +9,34 @@ from voice_agent.bot import make_llm
 from voice_agent.config import Settings
 
 
+async def test_tools_see_the_new_turn_id_before_inference_starts(vault, fake) -> None:
+    """The turn is registered when its LLMContextUserTurnFrame reaches the LLM, i.e. ahead of
+    the LLMContextFrame, whether or not on_user_turn_stopped has run."""
+    from pipecat.frames.frames import LLMContextUserTurnFrame
+    from pipecat.tests.utils import run_test
+
+    from voice_agent.jobs import TurnLogger
+
+    turns = TurnLogger(vault, "voice:s1")
+    seen: list[str | None] = []
+    llm = make_llm(Settings(), None, turns.user_turn)
+    original = llm._on_user_turn
+
+    def record(text: str) -> None:
+        original(text)
+        seen.append(turns.last_user_turn_id)
+
+    llm._on_user_turn = record
+    await run_test(
+        llm,
+        frames_to_send=[LLMContextUserTurnFrame(text="hello", timestamp="2026-01-01T00:00:00Z")],
+    )
+    await turns.flush()
+    assert seen and seen[0] is not None
+    assert fake.bodies("/turns")[0]["turn_id"] == seen[0]
+    assert fake.bodies("/turns")[0]["text"] == "hello"
+
+
 async def request_body(model: str) -> dict:
     seen: dict = {}
 

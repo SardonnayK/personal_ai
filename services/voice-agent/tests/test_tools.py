@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -185,6 +186,26 @@ async def test_third_concurrent_delegate_is_refused_until_a_job_finishes(vault, 
     h.turns.user_turn("fourth")
     await h.tools["delegate"](h.params, agent="scout", task="t")
     assert len(n8n.requests) == 3
+
+
+async def test_concurrent_delegates_with_one_slot_left_accept_exactly_one(vault, n8n: N8n) -> None:
+    inflight = InflightJobs()
+    inflight.add("j-busy")
+    h = Harness(vault, n8n, inflight=inflight)
+    h.turns.user_turn("two jobs")  # leaves a log tail, so delegate really awaits the flush
+    await asyncio.gather(
+        h.tools["delegate"](h.params, agent="scout", task="a"),
+        h.tools["delegate"](h.params, agent="scout", task="b"),
+    )
+    assert len(n8n.requests) == 1
+    assert sorted(r[0].get("code", "ok") for r in h.results) == ["job_limit", "ok"]
+
+
+async def test_a_failed_delegate_gives_its_slot_back(vault) -> None:
+    inflight = InflightJobs()
+    h = Harness(vault, N8n(status=500), inflight=inflight)
+    await h.tools["delegate"](h.params, agent="scout", task="t")
+    assert not inflight._started
 
 
 async def test_delegate_truncates_task_and_edit_paths(h: Harness, n8n: N8n) -> None:

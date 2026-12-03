@@ -38,15 +38,18 @@ def estimate_context_tokens(messages: list[Any]) -> int:
 
 
 def trim_messages(messages: list[Any], limit: int = MAX_CONTEXT_TOKENS) -> list[Any]:
-    """Drop the oldest turns (never the system message or the newest one) to fit ``limit``."""
+    """Drop the oldest turns to fit ``limit``. The system message and the newest user message
+    with everything after it (its tool calls and results) always stay."""
     head = messages[:1] if messages and messages[0].get("role") == "system" else []
     rest = list(messages[len(head) :])
-    while len(rest) > 1 and estimate_context_tokens(head + rest) > limit:
-        rest.pop(0)
+    last_user = max((i for i, m in enumerate(rest) if m.get("role") == "user"), default=0)
+    start = 0
+    while start < last_user and estimate_context_tokens(head + rest[start:]) > limit:
+        start += 1
         # Never start on an orphaned tool result or tool-call reply.
-        while len(rest) > 1 and rest[0].get("role") != "user":
-            rest.pop(0)
-    return head + rest
+        while start < last_user and rest[start].get("role") != "user":
+            start += 1
+    return head + rest[start:]
 
 
 def split_pending(system_message: str) -> tuple[str, str]:

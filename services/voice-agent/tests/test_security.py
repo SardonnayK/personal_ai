@@ -95,6 +95,7 @@ def test_a_second_session_is_rejected_with_409() -> None:
     client = make_app(state)
     assert client.post("/api/offer", json={"sdp": "x", "type": "offer"}).status_code == 200
     # the first offer holds the slot while the bot starts
+    # (within the guard, two near-simultaneous offers do not replace each other)
     assert client.post("/api/offer", json={"sdp": "x", "type": "offer"}).status_code == 409
     assert client.post("/start").status_code == 409
     # a renegotiation carries the live pc_id and is allowed
@@ -105,8 +106,38 @@ def test_a_second_session_is_rejected_with_409() -> None:
 
     state.connect("voice:s1", nothing)
     assert client.post("/start").status_code == 409
-    state.disconnect()
+    state.disconnect("voice:s1")
     assert client.post("/start").status_code == 200
+
+
+def test_a_new_offer_or_start_supersedes_a_live_session_after_the_guard() -> None:
+    state = VoiceState()
+    closed: list[int] = []
+
+    async def nothing() -> None:
+        return None
+
+    async def close() -> None:
+        closed.append(1)
+
+    client = make_app(state)
+    state.connect("voice:old", nothing, close)
+    state.inflight.add("j-1")
+    offer = {"sdp": "x", "type": "offer"}
+    assert client.post("/api/offer", json=offer).status_code == 409  # inside the guard
+    assert closed == []
+
+    state._claimed_at -= 10  # the old session has been up for a while
+    assert client.post("/api/offer", json=offer).status_code == 200
+    assert closed == [1]
+    assert state.session_id is None and not state.inflight.full()
+    assert state.busy  # the new offer holds the slot
+    state.disconnect("voice:old")  # the old bot's own cleanup changes nothing
+
+    state.connect("voice:new", nothing, close)
+    state._claimed_at -= 10
+    assert client.post("/start").status_code == 200
+    assert closed == [1, 1] and not state.live
 
 
 def test_settings_derive_origins_hosts_and_auth() -> None:

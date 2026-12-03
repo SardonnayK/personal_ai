@@ -9,6 +9,11 @@ def run(chunks: list[str]) -> tuple[str, list[str]]:
     return out, c.delivered
 
 
+def test_half_typed_delivered_marker_is_dropped_on_flush() -> None:
+    assert run(["Done. [delivered:j-7f"]) == ("Done. ", [])
+    assert run(["Done. [deliv"]) == ("Done. [deliv", [])  # not yet a marker: spoken as-is
+
+
 def test_strip_think_whole_string() -> None:
     assert strip_think("<think>plan\nmore</think>Hello.") == "Hello."
     assert strip_think("Hi <think>never closed") == "Hi "
